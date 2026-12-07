@@ -1,0 +1,2189 @@
+"""
+ComfyUI-AnimaMobileUI (v3 - NAI-SORA + Dynamic Wildcard Manager & Generator)
+Serves a mobile-first block prompt & dynamic wildcard studio on ComfyUI's
+existing port (8188) at `/mobile` and `/mobile/`, compatible with reverse
+proxies such as code-server `/proxy/8188/mobile`.
+"""
+
+import asyncio
+import base64
+import io
+import urllib.request
+import csv
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+import re
+import tempfile
+import zipfile
+from pathlib import Path
+from aiohttp import web
+
+import folder_paths
+import nodes
+from server import PromptServer
+
+try:
+    import yaml as _pyyaml
+except Exception:
+    _pyyaml = None
+
+EXT_DIR = Path(__file__).resolve().parent
+WEB_DIR = EXT_DIR / "web"
+DEFAULT_PRESETS_PATH = EXT_DIR / "default_presets.json"
+USER_PRESETS_PATH = EXT_DIR / "user_presets.json"
+
+NODE_CLASS_MAPPINGS = {}
+NODE_DISPLAY_NAME_MAPPINGS = {}
+
+# /ipad 세션 캐시: 생성 직후 사본을 RAM(/dev/shm)에 잠깐 두고, UI가 가져가면 즉시 삭제.
+# output 폴더 밖이라 cloud_watcher(업로드·즉시 삭제) 대상이 아니다.
+import time as _time
+UI_CACHE_DIR = Path("/dev/shm/.anima_ui_cache") if os.path.isdir("/dev/shm") and os.access("/dev/shm", os.W_OK) \
+    else Path(__import__("tempfile").gettempdir()) / ".anima_ui_cache"
+UI_CACHE_TTL = 15 * 60  # UI가 가져가지 않은 사본은 15분 뒤 정리
+NOSTAMP_DIR = UI_CACHE_DIR.parent / ".anima_nostamp"
+
+
+def _prune_ui_cache() -> None:
+    try:
+        now = _time.time()
+        for f in UI_CACHE_DIR.glob("*"):
+            if f.is_file() and now - f.stat().st_mtime > UI_CACHE_TTL:
+                f.unlink(missing_ok=True)
+    except Exception:
+        pass
+
+
+class AnimaSaveImage:
+    """다이나믹 프롬프트가 풀린 최종 긍정 프롬프트만 메타데이터로 저장하는 저장 노드.
+    워크플로·{a|b}·__와일드카드__ 원문은 저장하지 않으며 --disable-metadata 와 무관하게 동작한다."""
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "images": ("IMAGE",),
+                "filename_prefix": ("STRING", {"default": "anima_random"}),
+                "format": (["webp", "png"],),
+                "quality": ("INT", {"default": 90, "min": 1, "max": 100}),
+            },
+            "optional": {
+                "positive": ("STRING", {"multiline": True, "default": ""}),
+                "negative": ("STRING", {"multiline": True, "default": ""}),
+                "add_counter": ("BOOLEAN", {"default": True}),
+                "drive_stamp": ("BOOLEAN", {"default": True}),
+            },
+        }
+
+    RETURN_TYPES = ()
+    FUNCTION = "save"
+    OUTPUT_NODE = True
+    CATEGORY = "image/AnimaMobileUI"
+
+    def save(self, images, filename_prefix="anima_random", format="webp", quality=90, positive="", negative="", add_counter=True, drive_stamp=True):
+        import numpy as np
+        from PIL import Image
+        from PIL.PngImagePlugin import PngInfo
+
+        params = (positive or "").strip()
+        neg = (negative or "").strip()
+        if neg:
+            # A1111 형식: 대부분의 뷰어·태그 리더가 이 줄을 부정 프롬프트로 읽는다
+            params = f"{params}\nNegative prompt: {neg}" if params else f"Negative prompt: {neg}"
+        out_dir = folder_paths.get_output_directory()
+        h, w = images[0].shape[0], images[0].shape[1]
+        full_folder, filename, counter, subfolder, _ = folder_paths.get_save_image_path(filename_prefix, out_dir, w, h)
+        ext = "png" if format == "png" else "webp"
+        results = []
+        for img in images:
+            arr = img.cpu().numpy() if hasattr(img, "cpu") else np.asarray(img)
+            pil = Image.fromarray(np.clip(arr * 255.0, 0, 255).astype(np.uint8))
+            if add_counter:
+                fname = f"{filename}_{counter:05}_.{ext}"
+            else:
+                fname, k = f"{filename}.{ext}", 2          # 번호 없이: 같은 이름이 있으면 -2, -3 …
+                while os.path.exists(os.path.join(full_folder, fname)):
+                    fname = f"{filename}-{k}.{ext}"; k += 1
+            path = os.path.join(full_folder, fname)
+            if not drive_stamp:
+                # 업로드 감시자에게 "드라이브 이름에 시각을 붙이지 말 것"을 알리는 표식
+                try:
+                    NOSTAMP_DIR.mkdir(parents=True, exist_ok=True)
+                    (NOSTAMP_DIR / fname).touch()
+                except Exception:
+                    pass
+            if ext == "png":
+                info = PngInfo()
+                if params:
+                    info.add_text("parameters", params)
+                pil.save(path, pnginfo=info, compress_level=4)
+            else:
+                kw = {"format": "WEBP", "quality": int(quality), "method": 4}
+                if params:
+                    exif = Image.Exif()
+                    exif.get_ifd(0x8769)[0x9286] = b"UNICODE\x00" + params.encode("utf-16-be")
+                    kw["exif"] = exif.tobytes()
+                pil.save(path, **kw)
+            entry = {"filename": fname, "subfolder": subfolder, "type": "output"}
+            try:
+                UI_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+                _prune_ui_cache()
+                cache_name = f"{int(_time.time() * 1000)}_{fname}"
+                shutil.copyfile(path, UI_CACHE_DIR / cache_name)
+                entry["cache"] = cache_name
+            except Exception:
+                pass
+            results.append(entry)
+            counter += 1
+        return {"ui": {"images": results}}
+
+
+NODE_CLASS_MAPPINGS["AnimaSaveImage"] = AnimaSaveImage
+NODE_DISPLAY_NAME_MAPPINGS["AnimaSaveImage"] = "Anima Save Image (최종 프롬프트만)"
+
+FALLBACK_TAGS = [
+    ("1girl", 0, 5000000), ("solo", 0, 4200000), ("long_hair", 0, 3900000),
+    ("looking_at_viewer", 0, 2800000), ("blush", 0, 2600000), ("smile", 0, 2500000),
+    ("short_hair", 0, 2200000), ("open_mouth", 0, 2100000), ("blue_eyes", 0, 1800000),
+    ("blonde_hair", 0, 1750000), ("brown_hair", 0, 1700000), ("black_hair", 0, 1650000),
+    ("red_eyes", 0, 1500000), ("white_hair", 0, 1400000), ("silver_hair", 0, 1200000),
+    ("twintails", 0, 1100000), ("school_uniform", 0, 1050000), ("dress", 0, 1000000),
+    ("upper_body", 0, 950000), ("full_body", 0, 900000), ("masterpiece", 5, 900000),
+    ("best_quality", 5, 880000), ("highres", 5, 3500000), ("absurdres", 5, 1600000),
+    ("newest", 5, 700000), ("year2024", 5, 650000), ("score_7", 5, 500000),
+    ("cinematic_lighting", 0, 450000), ("depth_of_field", 0, 420000),
+    ("cherry_blossoms", 0, 400000), ("sunset", 0, 380000), ("night_sky", 0, 360000),
+    ("cat_ears", 0, 720000), ("animal_ears", 0, 850000), ("sitting", 0, 1300000),
+    ("standing", 0, 1250000), ("looking_back", 0, 520000), ("dutch_angle", 0, 310000),
+    ("hatsune_miku", 4, 340000), ("vocaloid", 3, 410000),
+]
+
+_TAG_DB: list[tuple[str, str, int, int]] | None = None
+_TAG_DB_SOURCE: str = "fallback"
+
+
+def _get_dp_wildcards_dir() -> Path:
+    """Locate ComfyUI/custom_nodes/comfyui-dynamicprompts/wildcards (or case-variant)."""
+    custom_nodes = EXT_DIR.parent
+    for name in ("comfyui-dynamicprompts", "ComfyUI-DynamicPrompts"):
+        cand = custom_nodes / name
+        if cand.is_dir():
+            wc = cand / "wildcards"
+            wc.mkdir(parents=True, exist_ok=True)
+            return wc
+    wc = custom_nodes / "comfyui-dynamicprompts" / "wildcards"
+    wc.mkdir(parents=True, exist_ok=True)
+    return wc
+
+
+def _parse_yaml_fallback(text: str) -> dict:
+    """Pure-Python fallback parser for 2-level wildcard YAML files."""
+    out: dict = {}
+    ct = None
+    cs = None
+    for line in text.splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        if not line.startswith(" ") and line.rstrip().endswith(":"):
+            ct = line.rstrip()[:-1].strip().strip('"').strip("'")
+            out.setdefault(ct, {})
+            cs = None
+            continue
+        if line.startswith("  ") and not line.startswith("    ") and line.rstrip().endswith(":") and ct:
+            cs = line.strip()[:-1].strip().strip('"').strip("'")
+            out[ct].setdefault(cs, [])
+            continue
+        stripped = line.lstrip()
+        if stripped.startswith("- ") and ct:
+            val = stripped[2:].strip()
+            if (val.startswith('"') and val.endswith('"')) or (val.startswith("'") and val.endswith("'")):
+                try:
+                    val = json.loads(val) if val.startswith('"') else val[1:-1]
+                except Exception:
+                    val = val[1:-1]
+            if cs is None:
+                if isinstance(out[ct], dict):
+                    out[ct] = []
+                out[ct].append(val)
+            else:
+                out[ct][cs].append(val)
+    return out
+
+
+def _flatten_yaml_tree(obj: object, prefix: str = "") -> dict[str, dict[str, list[str]]]:
+    """Normalize arbitrary nested YAML dicts into {top_group: {sub_key: [str, ...]}}."""
+    result: dict[str, dict[str, list[str]]] = {}
+
+    def walk(node: object, path_parts: list[str]) -> None:
+        if isinstance(node, list):
+            items = [str(x).strip() for x in node if x is not None and str(x).strip()]
+            if not items:
+                return
+            if len(path_parts) >= 2:
+                top = path_parts[0]
+                sub = "/".join(path_parts[1:])
+            elif len(path_parts) == 1:
+                top = path_parts[0]
+                sub = "all"
+            else:
+                top, sub = "default", "all"
+            result.setdefault(top, {})[sub] = items
+        elif isinstance(node, dict):
+            for k, v in node.items():
+                walk(v, path_parts + [str(k)])
+
+    walk(obj, [prefix] if prefix else [])
+    return result
+
+
+def _load_dynamic_wildcards() -> dict:
+    wc_dir = _get_dp_wildcards_dir()
+    tree: dict[str, dict[str, list[str]]] = {}
+    files_info: list[dict] = []
+
+    if wc_dir.is_dir():
+        for p in sorted(wc_dir.rglob("*")):
+            if not p.is_file() or p.name.startswith("."):
+                continue
+            rel = p.relative_to(wc_dir).as_posix()
+            ext = p.suffix.lower()
+            files_info.append({"name": rel, "size": p.stat().st_size})
+            if ext in (".yaml", ".yml"):
+                text = p.read_text(encoding="utf-8", errors="ignore")
+                parsed = None
+                if _pyyaml is not None:
+                    try:
+                        parsed = _pyyaml.safe_load(text)
+                    except Exception:
+                        parsed = None
+                if not isinstance(parsed, dict):
+                    parsed = _parse_yaml_fallback(text)
+                norm = _flatten_yaml_tree(parsed)
+                for top, subs in norm.items():
+                    tree.setdefault(top, {}).update(subs)
+            elif ext == ".txt":
+                lines = [
+                    ln.strip()
+                    for ln in p.read_text(encoding="utf-8", errors="ignore").splitlines()
+                    if ln.strip() and not ln.strip().startswith("#")
+                ]
+                if lines:
+                    parts = Path(rel).with_suffix("").parts
+                    top = parts[0] if len(parts) > 1 else "txt_wildcards"
+                    sub = "/".join(parts[1:]) if len(parts) > 1 else parts[0]
+                    tree.setdefault(top, {})[sub] = lines
+
+    return {
+        "dir": str(wc_dir),
+        "files": files_info,
+        "tree": tree,
+    }
+
+
+def _find_danbooru_csv() -> Path | None:
+    comfy_root = EXT_DIR.parent.parent
+    candidates = [
+        EXT_DIR / "danbooru.csv",
+        comfy_root / "user" / "__easyuse_anima" / "autocomplete" / "danbooru.csv",
+        comfy_root / "custom_nodes" / "ComfyUI-Custom-Scripts" / "web" / "js" / "assets" / "danbooru.csv",
+        comfy_root / "custom_nodes" / "ComfyUI-EasyUseAnima" / "danbooru.csv",
+    ]
+    for p in candidates:
+        if p.exists() and p.stat().st_size > 1024:
+            return p
+    return None
+
+
+def _ensure_tag_db() -> list[tuple[str, str, int, int]]:
+    global _TAG_DB, _TAG_DB_SOURCE
+    if _TAG_DB is not None:
+        return _TAG_DB
+    csv_path = _find_danbooru_csv()
+    rows: list[tuple[str, str, int, int]] = []
+    if csv_path is not None:
+        try:
+            with csv_path.open("r", encoding="utf-8", errors="ignore") as f:
+                for row in csv.reader(f):
+                    if not row:
+                        continue
+                    tag = row[0].strip()
+                    if not tag:
+                        continue
+                    cat = int(row[1]) if len(row) > 1 and row[1].strip().isdigit() else 0
+                    cnt = int(row[2]) if len(row) > 2 and row[2].strip().isdigit() else 0
+                    aliases = row[3].strip().lower() if len(row) > 3 else ""
+                    rows.append((tag, aliases, cat, cnt))
+            rows.sort(key=lambda x: x[3], reverse=True)
+            _TAG_DB = rows
+            _TAG_DB_SOURCE = csv_path.name
+            print(f"[AnimaMobileUI] Loaded {len(rows):,} Danbooru tags from {csv_path}")
+            return _TAG_DB
+        except Exception as exc:
+            print(f"[AnimaMobileUI] Failed to read {csv_path}: {exc}")
+    _TAG_DB = [(t, "", c, n) for (t, c, n) in FALLBACK_TAGS]
+    _TAG_DB_SOURCE = "fallback"
+    return _TAG_DB
+
+
+def _search_tags(query: str, limit: int = 20) -> list[dict]:
+    db = _ensure_tag_db()
+    q_raw = query.strip().lower()
+    if not q_raw:
+        return []
+    q_under = q_raw.replace(" ", "_")
+    q_space = q_raw.replace("_", " ")
+    prefix_hits: list[dict] = []
+    sub_hits: list[dict] = []
+    for tag, aliases, cat, cnt in db:
+        tl = tag.lower()
+        if tl.startswith(q_under) or tl.startswith(q_space):
+            prefix_hits.append({"tag": tag, "category": cat, "count": cnt})
+            if len(prefix_hits) >= limit:
+                break
+        elif len(sub_hits) < limit:
+            if (q_under in tl) or (aliases and (q_under in aliases or q_space in aliases)):
+                sub_hits.append({"tag": tag, "category": cat, "count": cnt})
+    return (prefix_hits + sub_hits)[:limit]
+
+
+def _list_wildcard_keys() -> list[str]:
+    data = _load_dynamic_wildcards()
+    keys: set[str] = set()
+    for top, subs in data["tree"].items():
+        for sub in subs.keys():
+            keys.add(f"__{top}/{sub}__")
+    return sorted(keys)
+
+
+def _merge_new_defaults(user: dict, default: dict) -> bool:
+    """새 버전 기본 예시 중 사용자가 아직 받아본 적 없는 것만 추가한다.
+    사용자가 지운 예시는 다시 넣지 않고, 사용자가 만든 블록·수정 내용은 건드리지 않는다."""
+    import re as _re
+    changed = False
+    meta_keys = ("seeded_default_ids", "retired_applied")
+    seeded = set(user.get("seeded_default_ids") or default.get("legacy_default_ids") or [])
+    retired = set(default.get("retired_default_ids") or []) - set(user.get("retired_applied") or [])
+    base = lambda n: _re.sub(r"\s*\(\d+\)$", "", n or "")
+    ucats = {c.get("id"): c for c in user.setdefault("categories", [])}
+    for dc in default.get("categories", []):
+        uc = ucats.get(dc.get("id"))
+        if uc is None:
+            # 새 카테고리는 기본 순서대로 바로 앞 카테고리 뒤에 끼운다
+            pos = len(user["categories"])
+            dids = [c.get("id") for c in default.get("categories", [])]
+            for prev in reversed(dids[:dids.index(dc.get("id"))]):
+                hit = [i for i, c in enumerate(user["categories"]) if c.get("id") == prev]
+                if hit:
+                    pos = hit[0] + 1
+                    break
+            user["categories"].insert(pos, json.loads(json.dumps(dc)))
+            ucats[dc.get("id")] = user["categories"][pos]
+            changed = True
+            continue
+        have = {b.get("id") for b in uc.setdefault("blocks", [])}
+        for b in dc.get("blocks", []):
+            if b.get("id") in have or b.get("id") in seeded:
+                continue
+            uc["blocks"].append(dict(b))
+            changed = True
+        if uc.get("name") != dc.get("name") and base(uc.get("name")) == base(dc.get("name")):
+            uc["name"] = dc.get("name")   # 예: "자세 (170)" -> "자세"
+            changed = True
+    # 기본 예시 이름·설명 수정: 이름을 옛 기본값 그대로 둔 블록만 바꾼다
+    for bid, upd in (default.get("default_block_updates") or {}).items():
+        for uc in user["categories"]:
+            for ub in uc.get("blocks", []):
+                if ub.get("id") != bid:
+                    continue
+                if ub.get("label") == upd.get("from_label"):
+                    ub["label"] = upd.get("label", ub["label"])
+                    changed = True
+                if upd.get("desc") and not ub.get("desc") and ub.get("label") == upd.get("label"):
+                    ub["desc"] = upd["desc"]
+                    changed = True
+    # 기본 예시 태그 수정: 사용자가 손대지 않은(옛 기본값 그대로인) 블록만 새 값으로 바꾼다
+    for bid, upd in (default.get("default_tag_updates") or {}).items():
+        for uc in user["categories"]:
+            for ub in uc.get("blocks", []):
+                if ub.get("id") == bid and ub.get("tags") == upd.get("from"):
+                    ub["tags"] = upd.get("to", ub["tags"])
+                    changed = True
+                if ub.get("id") == bid and upd.get("uc_from") is not None and ub.get("uc") == upd.get("uc_from"):
+                    ub["uc"] = upd.get("uc_to", ub["uc"])
+                    changed = True
+    if retired:
+        for uc in user["categories"]:
+            n = len(uc.get("blocks", []))
+            uc["blocks"] = [b for b in uc.get("blocks", []) if b.get("id") not in retired]
+            changed = changed or len(uc["blocks"]) != n
+        user["retired_applied"] = sorted(set(user.get("retired_applied") or []) | retired)
+        changed = True
+    # 예전 기본값에서 별표가 붙어 나왔던 예시는 한 번만 별표 해제 (사용자가 직접 단 별표는 유지)
+    unfav = set(default.get("default_unfav_ids") or [])
+    if unfav and not user.get("default_unfav_applied"):
+        for uc in user["categories"]:
+            for b in uc.get("blocks", []):
+                if b.get("id") in unfav and b.get("fav"):
+                    b["fav"] = False
+        user["default_unfav_applied"] = True
+        changed = True
+    all_ids = {b.get("id") for c in default.get("categories", []) for b in c.get("blocks", [])}
+    if not all_ids <= set(user.get("seeded_default_ids") or []):
+        user["seeded_default_ids"] = sorted(set(user.get("seeded_default_ids") or []) | all_ids | seeded)
+        changed = True
+    return changed
+
+
+def _load_presets() -> dict:
+    if USER_PRESETS_PATH.exists():
+        try:
+            user = json.loads(USER_PRESETS_PATH.read_text(encoding="utf-8"))
+            try:
+                default = json.loads(DEFAULT_PRESETS_PATH.read_text(encoding="utf-8"))
+                if _merge_new_defaults(user, default):
+                    _save_presets(user)
+                    _sync_presets_to_gdrive()
+            except Exception:
+                pass
+            return user
+        except Exception:
+            pass
+    if DEFAULT_PRESETS_PATH.exists():
+        try:
+            return json.loads(DEFAULT_PRESETS_PATH.read_text(encoding="utf-8"))
+        except Exception:
+            pass
+    return {"categories": [], "saved_sets": [], "wildcards": {}}
+
+
+def _save_presets(data: dict) -> None:
+    USER_PRESETS_PATH.write_text(
+        json.dumps(data, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+
+
+def _safe_list(folder_name: str) -> list[str]:
+    try:
+        items = folder_paths.get_filename_list(folder_name)
+        return sorted(items) if items else []
+    except Exception:
+        return []
+
+
+def _inspect_rtx_schema() -> dict:
+    cls = nodes.NODE_CLASS_MAPPINGS.get("RTXVideoSuperResolution")
+    if cls is None:
+        return {"installed": False, "is_v3_combo": True}
+    is_v3_combo = hasattr(cls, "define_schema") or hasattr(cls, "GET_SCHEMA")
+    try:
+        inp = cls.INPUT_TYPES()
+        req = inp.get("required", {})
+        if "resize_type" in req and isinstance(req["resize_type"], tuple):
+            if req["resize_type"][0] == "COMFY_DYNAMICCOMBO_V3":
+                is_v3_combo = True
+    except Exception:
+        pass
+    return {"installed": True, "is_v3_combo": is_v3_combo}
+
+
+def _get_ksampler_choices() -> tuple[list[str], list[str]]:
+    samplers = ["er_sde", "euler", "euler_ancestral", "dpmpp_2m", "dpmpp_2m_sde", "res_multistep"]
+    schedulers = ["simple", "normal", "karras", "sgm_uniform", "beta", "ddim_uniform"]
+    cls = nodes.NODE_CLASS_MAPPINGS.get("KSampler")
+    if cls is not None:
+        try:
+            req = cls.INPUT_TYPES().get("required", {})
+            if "sampler_name" in req and isinstance(req["sampler_name"][0], (list, tuple)):
+                samplers = list(req["sampler_name"][0])
+            if "scheduler" in req and isinstance(req["scheduler"][0], (list, tuple)):
+                schedulers = list(req["scheduler"][0])
+        except Exception:
+            pass
+    return samplers, schedulers
+
+
+
+def _rclone_base_cmd() -> list[str] | None:
+    target = os.environ.get("ANIMA_RCLONE_TARGET", "").strip()
+    if not target:
+        return None
+    cmd = ["rclone"]
+    conf = os.environ.get("ANIMA_RCLONE_CONF", "").strip()
+    if conf and Path(conf).exists():
+        cmd += ["--config", conf]
+    return cmd
+
+
+_PRESET_SYNC = {"ok": None, "at": 0.0, "err": ""}
+
+
+def _sync_presets_to_gdrive(wait: bool = False) -> None:
+    """프리셋을 바꿀 때마다 구글 드라이브(_mobile_sync/user_presets.json)에 백그라운드로 저장한다."""
+    cmd = _rclone_base_cmd()
+    target = os.environ.get("ANIMA_RCLONE_TARGET", "").strip().rstrip("/")
+    if not cmd or not target or not USER_PRESETS_PATH.exists():
+        return
+
+    def _run() -> None:
+        try:
+            r = subprocess.run(
+                cmd + ["copyto", str(USER_PRESETS_PATH), f"{target}/user_presets.json", "--quiet"],
+                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=60,
+            )
+            if r.returncode == 0:
+                _PRESET_SYNC.update(ok=True, at=time.time(), err="")
+            else:
+                msg = (r.stderr or b"").decode("utf-8", "replace").strip().splitlines()
+                _PRESET_SYNC.update(ok=False, at=time.time(), err=(msg[-1] if msg else "rclone 오류")[:200])
+        except Exception as exc:
+            _PRESET_SYNC.update(ok=False, at=time.time(), err=str(exc)[:200])
+
+    import threading
+    th = threading.Thread(target=_run, daemon=True)
+    th.start()
+    if wait:
+        th.join(30)
+
+
+def _sync_wildcards_to_gdrive() -> None:
+    cmd = _rclone_base_cmd()
+    target = os.environ.get("ANIMA_RCLONE_TARGET", "").strip().rstrip("/")
+    if not cmd or not target:
+        return
+    wc_dir = _get_dp_wildcards_dir()
+    try:
+        subprocess.run(
+            cmd + ["sync", str(wc_dir), f"{target}/wildcards", "--quiet"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=25,
+        )
+    except Exception:
+        pass
+
+
+async def _schedule_restart(delay: float = 0.7) -> None:
+    await asyncio.sleep(delay)
+    print("[AnimaMobileUI] Restarting ComfyUI in-place to reload wildcards...")
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os.execv(sys.executable, [sys.executable] + sys.argv)
+
+
+routes = PromptServer.instance.routes
+
+
+# ----------------------------------------------------- Google 계정 로그인 ----
+try:
+    from . import gauth as _gauth
+except Exception:
+    import importlib.util as _ilu
+    _spec = _ilu.spec_from_file_location("anima_gauth", str(EXT_DIR / "gauth.py"))
+    _gauth = _ilu.module_from_spec(_spec)
+    _spec.loader.exec_module(_gauth)
+
+_GAUTH_PENDING: dict = {}
+
+
+def _gauth_conf_remote() -> tuple[str, str]:
+    conf = os.environ.get("ANIMA_RCLONE_CONF", "").strip()
+    target = os.environ.get("ANIMA_GDRIVE_OUTPUTS", "").strip() or os.environ.get("ANIMA_RCLONE_TARGET", "").strip()
+    remote = target.split(":", 1)[0] if ":" in target else ""
+    return conf, remote
+
+
+def _gauth_client() -> tuple[str, str]:
+    data = _gauth.load() or {}
+    cid = data.get("client_id") or os.environ.get("ANIMA_GOAUTH_CLIENT_ID", "").strip()
+    sec = data.get("client_secret") or os.environ.get("ANIMA_GOAUTH_CLIENT_SECRET", "").strip()
+    return cid, sec
+
+
+def _gauth_status() -> dict:
+    conf, remote = _gauth_conf_remote()
+    data = _gauth.load()
+    cid, _ = _gauth_client()
+    return {
+        "drive_enabled": bool(conf and remote),
+        "logged_in": bool(data),
+        "email": (data or {}).get("email", ""),
+        "active": bool(data) and _gauth.active(conf, remote),
+        "has_client": bool(cid),
+        "client_hint": (cid[:12] + "…") if cid else "",
+    }
+
+
+try:
+    _c, _r = _gauth_conf_remote()
+    if _c and _r and _gauth.load() and not _gauth.active(_c, _r):
+        _gauth.apply(_c, _r)
+        print("[AnimaMobileUI] Google 로그인 토큰으로 드라이브 백업을 연결했습니다.")
+except Exception as _e:
+    print(f"[AnimaMobileUI] Google 로그인 토큰 적용 실패: {_e}")
+
+
+RANDOM_ARTISTS_DEFAULT = EXT_DIR / "random_artists.txt"
+RANDOM_ARTISTS_USER = EXT_DIR / "user_random_artists.txt"
+
+
+def _read_artist_list(path: Path) -> list[str]:
+    try:
+        return [ln.strip() for ln in path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    except Exception:
+        return []
+
+
+@routes.get("/mobile_api/random_artists")
+async def get_random_artists(request: web.Request) -> web.Response:
+    user = _read_artist_list(RANDOM_ARTISTS_USER)
+    if user:
+        return web.json_response({"artists": user, "source": "user"})
+    return web.json_response({"artists": _read_artist_list(RANDOM_ARTISTS_DEFAULT), "source": "default"})
+
+
+@routes.post("/mobile_api/random_artists")
+async def save_random_artists(request: web.Request) -> web.Response:
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    if body.get("reset"):
+        RANDOM_ARTISTS_USER.unlink(missing_ok=True)
+        return web.json_response({"status": "reset", "count": len(_read_artist_list(RANDOM_ARTISTS_DEFAULT))})
+    names = [str(x).strip() for x in (body.get("artists") or []) if str(x).strip()]
+    names = list(dict.fromkeys(names))[:20000]
+    if not names:
+        return web.json_response({"error": "작가 목록이 비어 있습니다."}, status=400)
+    RANDOM_ARTISTS_USER.write_text("\n".join(names) + "\n", encoding="utf-8")
+    return web.json_response({"status": "ok", "count": len(names)})
+
+
+@routes.get("/mobile_api/gauth/status")
+async def gauth_status(request: web.Request) -> web.Response:
+    return web.json_response(_gauth_status())
+
+
+@routes.post("/mobile_api/gauth/start")
+async def gauth_start(request: web.Request) -> web.Response:
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    cid = str(body.get("client_id") or "").strip()
+    sec = str(body.get("client_secret") or "").strip()
+    if not cid:
+        cid, sec2 = _gauth_client()
+        sec = sec or sec2
+    if not cid or not sec:
+        return web.json_response({"error": "client_id와 client_secret을 먼저 입력하세요"}, status=400)
+    try:
+        dev = await asyncio.to_thread(_gauth.device_start, cid)
+    except Exception as e:
+        return web.json_response({"error": f"로그인 시작 실패: {e}"}, status=502)
+    _GAUTH_PENDING.clear()
+    _GAUTH_PENDING.update({
+        "client_id": cid, "client_secret": sec,
+        "device_code": dev["device_code"],
+        "deadline": time.time() + int(dev.get("expires_in", 1800)),
+    })
+    return web.json_response({
+        "user_code": dev.get("user_code", ""),
+        "verification_url": dev.get("verification_url") or dev.get("verification_uri") or "https://www.google.com/device",
+        "interval": int(dev.get("interval", 5)),
+        "expires_in": int(dev.get("expires_in", 1800)),
+    })
+
+
+@routes.post("/mobile_api/gauth/poll")
+async def gauth_poll(request: web.Request) -> web.Response:
+    p = dict(_GAUTH_PENDING)
+    if not p:
+        return web.json_response({"state": "none"})
+    if time.time() > p.get("deadline", 0):
+        _GAUTH_PENDING.clear()
+        return web.json_response({"state": "expired"})
+    state, info = await asyncio.to_thread(_gauth.device_poll, p["client_id"], p["client_secret"], p["device_code"])
+    if state == "done":
+        _GAUTH_PENDING.clear()
+        _gauth.save(info)
+        conf, remote = _gauth_conf_remote()
+        applied = False
+        if conf and remote:
+            try:
+                applied = _gauth.apply(conf, remote, info)
+            except Exception as e:
+                return web.json_response({"state": "done", "email": info.get("email", ""), "warn": f"토큰 적용 실패: {e}"})
+        return web.json_response({"state": "done", "email": info.get("email", ""), "applied": applied})
+    if state in ("denied", "expired", "error"):
+        _GAUTH_PENDING.clear()
+    return web.json_response({"state": state, "message": info.get("message", "")})
+
+
+@routes.post("/mobile_api/gauth/logout")
+async def gauth_logout(request: web.Request) -> web.Response:
+    _GAUTH_PENDING.clear()
+    _gauth.delete()
+    conf, remote = _gauth_conf_remote()
+    restored = False
+    try:
+        restored = _gauth.restore(conf, remote)
+    except Exception:
+        pass
+    return web.json_response({"ok": True, "restored": restored})
+
+
+
+@routes.get("/mobile")
+async def serve_mobile_no_slash(request: web.Request) -> web.StreamResponse:
+    index_file = WEB_DIR / "index.html"
+    if not index_file.exists():
+        return web.Response(text="index.html not found", status=404)
+    return web.FileResponse(index_file, headers={"Cache-Control": "no-cache"})
+
+
+@routes.get("/mobile/")
+async def serve_mobile_with_slash(request: web.Request) -> web.StreamResponse:
+    index_file = WEB_DIR / "index.html"
+    if not index_file.exists():
+        return web.Response(text="index.html not found", status=404)
+    return web.FileResponse(index_file, headers={"Cache-Control": "no-cache"})
+
+
+
+@routes.get("/ipad")
+async def serve_ipad_no_slash(request: web.Request) -> web.StreamResponse:
+    index_file = WEB_DIR / "index.html"
+    if not index_file.exists():
+        return web.Response(text="index.html not found", status=404)
+    return web.FileResponse(index_file, headers={"Cache-Control": "no-cache"})
+
+
+@routes.get("/ipad/")
+async def serve_ipad_with_slash(request: web.Request) -> web.StreamResponse:
+    index_file = WEB_DIR / "index.html"
+    if not index_file.exists():
+        return web.Response(text="index.html not found", status=404)
+    return web.FileResponse(index_file, headers={"Cache-Control": "no-cache"})
+
+
+@routes.get("/mobile/manifest.json")
+async def serve_manifest(request: web.Request) -> web.Response:
+    return web.json_response({
+        "name": "Anima-SORA Mobile",
+        "short_name": "Anima-SORA",
+        "start_url": "./",
+        "display": "standalone",
+        "background_color": "#0f1117",
+        "theme_color": "#0f1117",
+    })
+
+
+try:
+    from . import prompt_opt as _popt
+except Exception:
+    import importlib.util as _ilu2
+    _spec2 = _ilu2.spec_from_file_location("anima_prompt_opt", str(EXT_DIR / "prompt_opt.py"))
+    _popt = _ilu2.module_from_spec(_spec2)
+    _spec2.loader.exec_module(_popt)
+_OPTIMIZER = None
+
+
+@routes.post("/mobile_api/optimize_prompt")
+async def optimize_prompt_api(request: web.Request) -> web.Response:
+    """Anima Prompting 가이드대로 순서·표기·@작가·권장 태그를 정리한 프롬프트를 돌려준다."""
+    global _OPTIMIZER
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    if _OPTIMIZER is None:
+        _OPTIMIZER = await asyncio.to_thread(lambda: _popt.Optimizer(_ensure_tag_db()))
+    try:
+        res = _OPTIMIZER.optimize(str(body.get("positive") or ""), str(body.get("negative") or ""), str(body.get("model") or ""))
+    except Exception as exc:
+        return web.json_response({"error": f"최적화 실패: {exc}"}, status=500)
+    return web.json_response(res)
+
+
+@routes.get("/mobile_api/tags")
+async def search_tags_api(request: web.Request) -> web.Response:
+    q = request.rel_url.query.get("q", "").strip()
+    try:
+        limit = min(50, max(1, int(request.rel_url.query.get("limit", "20"))))
+    except Exception:
+        limit = 20
+    if q.startswith("__"):
+        q_low = q.lower()
+        wcs = [w for w in _list_wildcard_keys() if q_low in w.lower()][:limit]
+        return web.json_response({"items": [{"tag": w, "category": 9, "count": 0} for w in wcs]})
+    return web.json_response({"items": _search_tags(q, limit)})
+
+
+@routes.get("/mobile_api/wildcards_data")
+async def get_wildcards_data(request: web.Request) -> web.Response:
+    return web.json_response(_load_dynamic_wildcards())
+
+
+@routes.post("/mobile_api/wildcards/upload")
+async def upload_wildcards(request: web.Request) -> web.Response:
+    """Delete all existing files in dynamicprompts/wildcards, save uploaded file(s), optionally restart ComfyUI."""
+    try:
+        reader = await request.multipart()
+        uploaded: list[tuple[str, bytes]] = []
+        do_restart = True
+
+        while True:
+            part = await reader.next()
+            if part is None:
+                break
+            if part.name == "restart":
+                val = (await part.text()).strip().lower()
+                do_restart = val not in ("0", "false", "no")
+            elif part.filename:
+                fname = Path(part.filename).name
+                if not fname:
+                    continue
+                data = await part.read(decode=False)
+                uploaded.append((fname, data))
+
+        if not uploaded:
+            return web.json_response({"error": "업로드된 파일이 없습니다."}, status=400)
+
+        wc_dir = _get_dp_wildcards_dir()
+        # 1. Delete existing files & subdirectories inside wildcards/
+        for child in list(wc_dir.iterdir()):
+            if child.is_dir():
+                shutil.rmtree(child, ignore_errors=True)
+            else:
+                child.unlink(missing_ok=True)
+
+        # 2. Save new uploaded files (extract if .zip)
+        saved_names: list[str] = []
+        for fname, data in uploaded:
+            ext = Path(fname).suffix.lower()
+            if ext == ".zip":
+                tmp_zip = wc_dir / f".tmp_{fname}"
+                tmp_zip.write_bytes(data)
+                with zipfile.ZipFile(tmp_zip, "r") as zf:
+                    for info in zf.infolist():
+                        if info.is_dir():
+                            continue
+                        safe_rel = Path(*[p for p in Path(info.filename).parts if p not in ("..", "/", "\\")])
+                        if not safe_rel.parts:
+                            continue
+                        target = wc_dir / safe_rel
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        target.write_bytes(zf.read(info))
+                        saved_names.append(safe_rel.as_posix())
+                tmp_zip.unlink(missing_ok=True)
+            else:
+                target = wc_dir / fname
+                target.write_bytes(data)
+                saved_names.append(fname)
+
+        _sync_wildcards_to_gdrive()
+
+        if do_restart:
+            asyncio.create_task(_schedule_restart(0.7))
+
+        return web.json_response({
+            "status": "ok",
+            "saved": saved_names,
+            "restarting": do_restart,
+            "dir": str(wc_dir),
+        })
+    except Exception as exc:
+        return web.json_response({"error": str(exc)}, status=500)
+
+
+# ----------------------------------------------- LoRA 링크로 받기 ----
+_LORA_JOB: dict = {"state": "idle", "log": [], "new": [], "error": ""}
+_LORA_EXTS = (".safetensors", ".pt", ".ckpt")
+
+
+def _lora_dir() -> Path:
+    try:
+        return Path(folder_paths.get_folder_paths("loras")[0])
+    except Exception:
+        return Path(folder_paths.models_dir) / "loras"
+
+
+def _lora_files(d: Path) -> set[str]:
+    try:
+        return {str(p.relative_to(d)).replace("\\", "/") for p in d.rglob("*") if p.is_file() and p.suffix.lower() in _LORA_EXTS}
+    except Exception:
+        return set()
+
+
+async def _run_lora_job(url: str, key: str) -> None:
+    d = _lora_dir()
+    d.mkdir(parents=True, exist_ok=True)
+    before = _lora_files(d)
+    _LORA_JOB.update(state="running", log=[], new=[], error="")
+    try:
+        if "drive.google.com" in url:
+            chk = await asyncio.create_subprocess_exec(sys.executable, "-c", "import gdown",
+                                                       stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
+            if await chk.wait() != 0:
+                _LORA_JOB["log"].append("gdown 설치 중")
+                pip = await asyncio.create_subprocess_exec(sys.executable, "-m", "pip", "install", "-q", "gdown",
+                                                           stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
+                await pip.wait()
+        proc = await asyncio.create_subprocess_exec(
+            sys.executable, str(EXT_DIR / "lora_dl.py"), str(d), url, key,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+        )
+        assert proc.stdout is not None
+        async for raw in proc.stdout:
+            line = raw.decode("utf-8", errors="ignore").strip()
+            if line:
+                _LORA_JOB["log"] = (_LORA_JOB["log"] + [line[-200:]])[-6:]
+        rc = await proc.wait()
+        new = sorted(_lora_files(d) - before)
+        _LORA_JOB["new"] = new
+        if rc != 0 or not new:
+            tail = " / ".join(_LORA_JOB["log"][-2:])
+            _LORA_JOB.update(state="error", error=("새 LoRA 파일이 생기지 않았습니다" if rc == 0 else "다운로드 실패") + (f": {tail}" if tail else ""))
+        else:
+            _LORA_JOB["state"] = "done"
+    except Exception as exc:
+        _LORA_JOB.update(state="error", error=str(exc)[:300])
+
+
+@routes.post("/mobile_api/lora/download")
+async def lora_download(request: web.Request) -> web.Response:
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    url = str(body.get("url") or "").strip()
+    if not re.match(r"^https?://", url):
+        return web.json_response({"error": "http(s) 링크를 넣어 주세요."}, status=400)
+    if _LORA_JOB.get("state") == "running":
+        return web.json_response({"error": "다른 LoRA를 받는 중입니다."}, status=409)
+    asyncio.create_task(_run_lora_job(url, str(body.get("civitai_key") or "").strip()))
+    return web.json_response({"status": "started"})
+
+
+@routes.get("/mobile_api/lora/status")
+async def lora_status(request: web.Request) -> web.Response:
+    return web.json_response({**_LORA_JOB, "all": sorted(_lora_files(_lora_dir()))})
+
+
+@routes.post("/mobile_api/restart")
+async def trigger_restart(request: web.Request) -> web.Response:
+    asyncio.create_task(_schedule_restart(0.6))
+    return web.json_response({"status": "restarting"})
+
+async def _schedule_shutdown(delay: float = 0.5) -> None:
+    import signal
+    await asyncio.sleep(delay)
+    try:
+        _sync_presets_to_gdrive(wait=True)
+    except Exception:
+        pass
+    try:
+        os.kill(os.getpid(), signal.SIGTERM)
+    except Exception:
+        os._exit(0)
+
+
+@routes.post("/mobile_api/shutdown")
+async def trigger_shutdown(request: web.Request) -> web.Response:
+    asyncio.create_task(_schedule_shutdown(0.5))
+    return web.json_response({"status": "shutting_down"})
+
+
+
+
+def _rclone_err(raw: bytes | str, default: str) -> str:
+    """rclone 오류는 끝부분에 진짜 원인이 있다 → NOTICE 줄을 빼고, 길면 앞뒤를 남긴다."""
+    t = raw.decode("utf-8", errors="ignore") if isinstance(raw, (bytes, bytearray)) else str(raw or "")
+    lines = [ln for ln in t.splitlines() if ln.strip() and "NOTICE:" not in ln]
+    t = " ".join(lines).strip() or default
+    t = re.sub(r"https://www\.googleapis\.com/\S+", "googleapis", t)
+    return t if len(t) <= 300 else t[:90] + " … " + t[-200:]
+
+
+def _gdrive_outputs_cmd() -> tuple[list[str] | None, str]:
+    target = os.environ.get("ANIMA_GDRIVE_OUTPUTS", "").strip().rstrip("/")
+    if not target:
+        return None, ""
+    cmd = ["rclone"]
+    conf = os.environ.get("ANIMA_RCLONE_CONF", "").strip()
+    if conf and Path(conf).exists():
+        cmd += ["--config", conf]
+    return cmd, target
+
+
+
+GDRIVE_SUBFOLDER_FILE = Path("/dev/shm/.anima_gdrive_subfolder.txt")
+
+# Google 로그인 토큰(drive.file)은 예전에 내장 토큰으로 올린 파일을 볼 수 없다.
+# 그래서 로그인 중에는 갤러리 맨 위에 "@old" 가상 폴더를 두고, 그 아래 경로는
+# 예전 내장 토큰(<remote>_orig 섹션)으로 읽는다. 보기 전용(폴더 생성·저장 위치 지정 불가).
+GDRIVE_OLD_PREFIX = "@old"
+GDRIVE_OLD_LABEL = "기존 폴더 (예전 업로드)"
+
+
+def _gdrive_old_target(target: str) -> str:
+    conf = os.environ.get("ANIMA_RCLONE_CONF", "").strip()
+    if not target or ":" not in target or not conf:
+        return ""
+    remote, rest = target.split(":", 1)
+    try:
+        if _gauth.has_orig_remote(conf, remote):
+            return f"{remote}_orig:{rest}"
+    except Exception:
+        pass
+    return ""
+
+
+def _gdrive_resolve(rel: str) -> tuple[list[str] | None, str, str, bool]:
+    """rel 경로 → (rclone cmd, 실제 원격 경로, 안쪽 rel, 기존폴더 여부)"""
+    cmd, target = _gdrive_outputs_cmd()
+    if not cmd:
+        return None, "", rel, False
+    if rel == GDRIVE_OLD_PREFIX or rel.startswith(GDRIVE_OLD_PREFIX + "/"):
+        old = _gdrive_old_target(target)
+        if not old:
+            return None, "", rel, True
+        inner = rel[len(GDRIVE_OLD_PREFIX):].strip("/")
+        return cmd, (f"{old}/{inner}" if inner else old), inner, True
+    return cmd, (f"{target}/{rel}" if rel else target), rel, False
+
+
+async def _gdrive_cat(rel: str) -> bytes:
+    cmd, remote_path, _, _ = _gdrive_resolve(rel)
+    if not cmd:
+        raise ValueError("Google Drive not configured")
+    proc = await asyncio.create_subprocess_exec(
+        *cmd, "cat", remote_path,
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+    )
+    data, _ = await asyncio.wait_for(proc.communicate(), timeout=30)
+    if proc.returncode != 0 or not data:
+        raise FileNotFoundError("Google Drive image not found")
+    return data
+
+
+def _clean_rel_path(raw: str) -> str:
+    """Normalize a relative Google Drive path safely (allow nested folders, block traversal)."""
+    s = (raw or "").replace("\\", "/").strip().strip("/")
+    if not s or "\x00" in s:
+        return ""
+    parts = []
+    for seg in s.split("/"):
+        seg = seg.strip()
+        if not seg or seg == ".":
+            continue
+        if seg == "..":
+            return ""
+        parts.append(seg)
+    return "/".join(parts)
+
+
+def _get_active_gdrive_subfolder() -> str:
+    try:
+        if GDRIVE_SUBFOLDER_FILE.exists():
+            return _clean_rel_path(GDRIVE_SUBFOLDER_FILE.read_text(encoding="utf-8"))
+    except Exception:
+        pass
+    return ""
+
+
+@routes.get("/mobile_api/gdrive/status")
+async def gdrive_upload_status(request: web.Request) -> web.Response:
+    target = os.environ.get("ANIMA_GDRIVE_OUTPUTS", "").strip().rstrip("/")
+    active_sub = _get_active_gdrive_subfolder()
+    info = {
+        "enabled": bool(target),
+        "target": target,
+        "active_subfolder": active_sub,
+        "uploaded_count": 0,
+        "failed_count": 0,
+        "last_file": "",
+        "last_error": "",
+        "mode": "",
+        "updated_at": "",
+    }
+    st_file = Path("/dev/shm/.anima_cloud_status.json")
+    if st_file.exists():
+        try:
+            loaded = json.loads(st_file.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                info.update(loaded)
+        except Exception:
+            pass
+    info["active_subfolder"] = active_sub
+    return web.json_response(info)
+
+
+@routes.post("/mobile_api/gdrive/subfolder")
+async def set_gdrive_upload_subfolder(request: web.Request) -> web.Response:
+    cmd, target = _gdrive_outputs_cmd()
+    if not cmd:
+        return web.json_response({"error": "Google Drive not configured"}, status=400)
+    try:
+        body = await request.json()
+        sub = _clean_rel_path(body.get("subfolder", ""))
+        if sub == GDRIVE_OLD_PREFIX or sub.startswith(GDRIVE_OLD_PREFIX + "/"):
+            return web.json_response({"error": "기존 폴더는 보기 전용이라 저장 위치로 지정할 수 없습니다."}, status=400)
+        if sub.startswith("_mobile_sync"):
+            return web.json_response({"error": "_mobile_sync는 시스템 예약 폴더입니다."}, status=400)
+        if sub:
+            proc = await asyncio.create_subprocess_exec(
+                *cmd, "mkdir", f"{target}/{sub}",
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+            )
+            _, stderr = await asyncio.wait_for(proc.communicate(), timeout=20)
+            if proc.returncode != 0:
+                err = _rclone_err(stderr, "mkdir failed")
+                return web.json_response({"error": err}, status=500)
+        GDRIVE_SUBFOLDER_FILE.write_text(sub, encoding="utf-8")
+        return web.json_response({"status": "ok", "active_subfolder": sub})
+    except Exception as exc:
+        return web.json_response({"error": str(exc)}, status=500)
+
+
+@routes.post("/mobile_api/gdrive/mkdir")
+async def mkdir_gdrive_folder(request: web.Request) -> web.Response:
+    cmd, target = _gdrive_outputs_cmd()
+    if not cmd:
+        return web.json_response({"error": "Google Drive not configured"}, status=400)
+    try:
+        body = await request.json()
+        parent = _clean_rel_path(body.get("parent", ""))
+        name = _clean_rel_path(body.get("name", ""))
+        if not name:
+            return web.json_response({"error": "폴더 이름을 입력하세요."}, status=400)
+        full_rel = f"{parent}/{name}" if parent else name
+        if full_rel == GDRIVE_OLD_PREFIX or full_rel.startswith(GDRIVE_OLD_PREFIX + "/"):
+            return web.json_response({"error": "기존 폴더는 보기 전용이라 폴더를 만들 수 없습니다."}, status=400)
+        if full_rel.startswith("_mobile_sync"):
+            return web.json_response({"error": "_mobile_sync는 예약된 이름입니다."}, status=400)
+        proc = await asyncio.create_subprocess_exec(
+            *cmd, "mkdir", f"{target}/{full_rel}",
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+        )
+        _, stderr = await asyncio.wait_for(proc.communicate(), timeout=20)
+        if proc.returncode != 0:
+            err = _rclone_err(stderr, "rclone mkdir failed")
+            return web.json_response({"error": err}, status=500)
+        return web.json_response({"status": "ok", "path": full_rel})
+    except Exception as exc:
+        return web.json_response({"error": str(exc)}, status=500)
+
+
+@routes.get("/mobile_api/gdrive/list")
+async def list_gdrive_images(request: web.Request) -> web.Response:
+    cmd, target = _gdrive_outputs_cmd()
+    if not cmd:
+        return web.json_response({"enabled": False, "items": [], "folders": [], "current_path": "", "active_subfolder": ""})
+    try:
+        limit = min(200, max(1, int(request.rel_url.query.get("limit", "60"))))
+    except Exception:
+        limit = 60
+    rel_path = _clean_rel_path(request.rel_url.query.get("path", ""))
+    recursive = request.rel_url.query.get("recursive", "0") == "1"
+    active_sub = _get_active_gdrive_subfolder()
+    old_target = _gdrive_old_target(target)
+
+    async def _ls(remote_dir: str) -> tuple[list, str]:
+        args = ["lsjson", "--no-mimetype"]
+        if recursive:
+            args += ["-R", "--files-only", "--fast-list"]
+        args.append(remote_dir)
+        proc = await asyncio.create_subprocess_exec(
+            *cmd, *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+        )
+        stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=30)
+        if proc.returncode != 0:
+            return [], _rclone_err(stderr, "rclone lsjson failed")
+        return json.loads(stdout.decode("utf-8", errors="ignore") or "[]"), ""
+
+    exts = {".png", ".webp", ".jpg", ".jpeg"}
+
+    def _collect(raw: list, base_rel: str, prefix: str, folders: list, imgs: list) -> None:
+        # base_rel: 실제 원격 기준 rel, prefix: 화면용 경로 앞부분("@old" 또는 "")
+        for x in raw:
+            entry_path = (x.get("Path") or x.get("Name") or "").replace("\\", "/").strip("/")
+            if not entry_path:
+                continue
+            inner = f"{base_rel}/{entry_path}" if base_rel else entry_path
+            if inner == "_mobile_sync" or inner.startswith("_mobile_sync/"):
+                continue
+            full_rel = f"{prefix}/{inner}" if prefix else inner
+            if x.get("IsDir"):
+                folders.append({"name": x.get("Name", entry_path), "path": full_rel})
+            elif Path(entry_path).suffix.lower() in exts:
+                imgs.append({
+                    "name": full_rel,
+                    "basename": Path(full_rel).name,
+                    "folder": "/".join(full_rel.split("/")[:-1]),
+                    "size": x.get("Size", 0),
+                    "mtime": x.get("ModTime", ""),
+                    "old": bool(prefix),
+                })
+
+    try:
+        folders: list = []
+        imgs: list = []
+        errors: list = []
+        _, remote_dir, inner_rel, is_old = _gdrive_resolve(rel_path)
+        if is_old and not old_target:
+            return web.json_response({
+                "enabled": True, "items": [], "folders": [], "current_path": rel_path,
+                "active_subfolder": active_sub, "read_only": True,
+                "error": "기존 폴더를 읽을 내장 토큰이 없습니다.",
+            })
+        raw, err = await _ls(remote_dir)
+        if err:
+            errors.append(err)
+        _collect(raw, inner_rel, GDRIVE_OLD_PREFIX if is_old else "", folders, imgs)
+        if not rel_path and old_target:
+            if recursive:
+                # 전체 보기: 로그인 계정 폴더 + 기존 폴더를 날짜순으로 합쳐서 보여 준다
+                raw_old, err_old = await _ls(old_target)
+                if err_old:
+                    errors.append("기존 폴더: " + err_old)
+                _collect(raw_old, "", GDRIVE_OLD_PREFIX, folders, imgs)
+            else:
+                folders.insert(0, {"name": GDRIVE_OLD_LABEL, "path": GDRIVE_OLD_PREFIX, "old": True})
+        rest = [f for f in folders if not f.get("old")]
+        rest.sort(key=lambda f: f["name"].lower())
+        folders = [f for f in folders if f.get("old")] + rest
+        imgs.sort(key=lambda x: x["mtime"], reverse=True)
+        payload = {
+            "enabled": True,
+            "current_path": rel_path,
+            "active_subfolder": active_sub,
+            "recursive": recursive,
+            "read_only": is_old,
+            "old_available": bool(old_target),
+            "old_label": GDRIVE_OLD_LABEL,
+            "folders": folders,
+            "items": imgs[:limit],
+        }
+        if errors and not imgs and not folders:
+            payload["error"] = errors[0]
+        elif errors:
+            payload["warn"] = errors[0]
+        return web.json_response(payload)
+    except Exception as exc:
+        return web.json_response({
+            "enabled": True, "items": [], "folders": [],
+            "current_path": rel_path, "active_subfolder": active_sub, "error": str(exc),
+        })
+
+
+GDRIVE_SKIP_DIR = Path("/dev/shm/.anima_skipupload") if Path("/dev/shm").is_dir() else Path(tempfile.gettempdir()) / ".anima_skipupload"
+GDRIVE_UPLOAD_MAP = Path("/dev/shm/.anima_upload_map.json") if Path("/dev/shm").is_dir() else Path(tempfile.gettempdir()) / ".anima_upload_map.json"
+
+
+async def _gdrive_deletefile(remote_path: str) -> tuple[bool, str]:
+    cmd, _ = _gdrive_outputs_cmd()
+    if not cmd:
+        return False, "Google Drive not configured"
+    proc = await asyncio.create_subprocess_exec(
+        *cmd, "deletefile", remote_path,
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+    )
+    _, stderr = await asyncio.wait_for(proc.communicate(), timeout=30)
+    if proc.returncode != 0:
+        return False, _rclone_err(stderr, "deletefile failed")
+    return True, ""
+
+
+@routes.post("/mobile_api/gdrive/forget")
+async def gdrive_forget_image(request: web.Request) -> web.Response:
+    """이 사진을 구글 드라이브에 남기지 않는다.
+    - gdrive_name: 드라이브 갤러리의 사진 → 바로 삭제
+    - filename: 방금 생성한 사진 → 아직 안 올라갔으면 업로드를 막고, 이미 올라갔으면 올라간 파일을 삭제"""
+    cmd, target = _gdrive_outputs_cmd()
+    if not cmd:
+        return web.json_response({"error": "구글 드라이브 연동이 꺼져 있습니다."}, status=400)
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    gname = _clean_rel_path(body.get("gdrive_name", "")) if body.get("gdrive_name") else ""
+    if gname:
+        if gname == GDRIVE_OLD_PREFIX or gname.startswith(GDRIVE_OLD_PREFIX + "/"):
+            return web.json_response({"error": "기존 폴더 사진은 보기 전용이라 여기서 지울 수 없습니다."}, status=400)
+        _, remote_path, _, _ = _gdrive_resolve(gname)
+        ok, err = await _gdrive_deletefile(remote_path)
+        if not ok:
+            return web.json_response({"error": err}, status=500)
+        return web.json_response({"status": "deleted", "name": gname})
+
+    fname = Path(str(body.get("filename") or "")).name
+    if not fname:
+        return web.json_response({"error": "filename 또는 gdrive_name이 필요합니다."}, status=400)
+    names = {fname, str(Path(fname).with_suffix(".webp"))}
+    # 1) 업로드 감시자가 아직 안 올렸으면 건너뛰게 표시
+    try:
+        GDRIVE_SKIP_DIR.mkdir(parents=True, exist_ok=True)
+        for n in names:
+            (GDRIVE_SKIP_DIR / n).touch()
+    except Exception:
+        pass
+    # 2) 이미 올라갔으면 올라간 파일을 지운다
+    try:
+        upmap = json.loads(GDRIVE_UPLOAD_MAP.read_text(encoding="utf-8")) if GDRIVE_UPLOAD_MAP.exists() else {}
+    except Exception:
+        upmap = {}
+    remote = next((upmap[n] for n in names if n in upmap), "")
+    status = "skipped"
+    if remote:
+        ok, err = await _gdrive_deletefile(remote)
+        if not ok:
+            return web.json_response({"error": err}, status=500)
+        status = "deleted"
+        # 이미 올라간 파일을 지웠으니 건너뛰기 표시는 필요 없다 (같은 이름의 다음 그림이 막히지 않게)
+        for n in names:
+            try:
+                (GDRIVE_SKIP_DIR / n).unlink(missing_ok=True)
+            except Exception:
+                pass
+        try:
+            upmap = {k: v for k, v in upmap.items() if v != remote}
+            GDRIVE_UPLOAD_MAP.write_text(json.dumps(upmap, ensure_ascii=False), encoding="utf-8")
+        except Exception:
+            pass
+    # 3) 로컬 output 에 남아 있으면 같이 지운다 (기록 남기지 않기 의도와 같게)
+    try:
+        out_dir = Path(folder_paths.get_output_directory())
+        for p in out_dir.rglob("*"):
+            if p.is_file() and p.name in names:
+                p.unlink(missing_ok=True)
+    except Exception:
+        pass
+    return web.json_response({"status": status, "remote": remote.split("/")[-1] if remote else ""})
+
+
+@routes.get("/mobile_api/gdrive/image")
+async def stream_gdrive_image(request: web.Request) -> web.Response:
+    """Stream image directly from Google Drive (including nested subfolders) via rclone cat."""
+    cmd, target = _gdrive_outputs_cmd()
+    if not cmd:
+        return web.Response(text="Google Drive not configured", status=404)
+    rel_name = _clean_rel_path(request.rel_url.query.get("name", ""))
+    if not rel_name:
+        return web.Response(text="name required", status=400)
+    try:
+        try:
+            data = await _gdrive_cat(rel_name)
+        except (FileNotFoundError, ValueError):
+            return web.Response(text="Image not found on Google Drive", status=404)
+        if request.rel_url.query.get("thumb", "0") == "1":
+            try:
+                from PIL import Image
+                import io
+                with Image.open(io.BytesIO(data)) as im:
+                    im.thumbnail((360, 360))
+                    buf = io.BytesIO()
+                    im.save(buf, format="WEBP", quality=76, method=3)
+                    return web.Response(
+                        body=buf.getvalue(),
+                        content_type="image/webp",
+                        headers={"Cache-Control": "private, max-age=7200"},
+                    )
+            except Exception:
+                pass
+        ext = Path(rel_name).suffix.lower()
+        mime = {
+            ".webp": "image/webp",
+            ".png": "image/png",
+            ".jpg": "image/jpeg",
+            ".jpeg": "image/jpeg",
+        }.get(ext, "application/octet-stream")
+        return web.Response(
+            body=data,
+            content_type=mime,
+            headers={"Cache-Control": "private, max-age=3600"},
+        )
+    except Exception as exc:
+        return web.Response(text=str(exc), status=500)
+
+@routes.post("/mobile_api/copy_to_input")
+async def copy_output_to_input(request: web.Request) -> web.Response:
+    try:
+        body = await request.json()
+        gdrive_name = _clean_rel_path(body.get("gdrive_name", "")) if body.get("gdrive_name") else ""
+        in_dir = Path(folder_paths.get_input_directory())
+        in_dir.mkdir(parents=True, exist_ok=True)
+        cached = _decode_image_b64(body)
+        if cached:
+            data, name = cached
+            dst_name = f"i2i_{Path(name).stem}.png"
+            from PIL import Image
+            Image.open(io.BytesIO(data)).convert("RGB").save(in_dir / dst_name, format="PNG")
+            return web.json_response({"status": "ok", "input_name": dst_name})
+        if gdrive_name:
+            try:
+                data = await _gdrive_cat(gdrive_name)
+            except ValueError:
+                return web.json_response({"error": "Google Drive not configured"}, status=400)
+            except FileNotFoundError:
+                return web.json_response({"error": "Failed to fetch image from Google Drive"}, status=404)
+            dst_name = f"i2i_{Path(gdrive_name).name}"
+            (in_dir / dst_name).write_bytes(data)
+            return web.json_response({"status": "ok", "input_name": dst_name})
+
+        filename = Path(body.get("filename", "")).name
+        subfolder = body.get("subfolder", "").strip("/\\")
+        if not filename:
+            return web.json_response({"error": "filename required"}, status=400)
+        out_dir = Path(folder_paths.get_output_directory())
+        src = (out_dir / subfolder / filename) if subfolder else (out_dir / filename)
+        if not src.exists():
+            return web.json_response({"error": "Source image not found"}, status=404)
+        dst_name = f"i2i_{filename}"
+        dst = in_dir / dst_name
+        dst.write_bytes(src.read_bytes())
+        return web.json_response({"status": "ok", "input_name": dst_name})
+    except Exception as exc:
+        return web.json_response({"error": str(exc)}, status=500)
+
+
+
+SORA_MODEL_URL = "https://huggingface.co/yeshunguang12/NAI-SORA/resolve/main/censor/sora_engine.onnx"
+SORA_MODEL_PATH = EXT_DIR / "models" / "sora_engine.onnx"
+_SORA_SESSION = None
+
+
+def _get_sora_session():
+    global _SORA_SESSION
+    if _SORA_SESSION is not None:
+        return _SORA_SESSION
+    import onnxruntime as ort
+    if not SORA_MODEL_PATH.exists():
+        raise FileNotFoundError("sora_engine.onnx 모델이 아직 다운로드되지 않았습니다.")
+    _SORA_SESSION = ort.InferenceSession(str(SORA_MODEL_PATH), providers=["CPUExecutionProvider"])
+    return _SORA_SESSION
+
+
+def _decode_image_b64(body: dict) -> tuple[bytes, str] | None:
+    raw = body.get("image_b64") or ""
+    if not raw:
+        return None
+    if "," in raw:
+        raw = raw.split(",", 1)[1]
+    data = base64.b64decode(raw)
+    if not data:
+        raise ValueError("이미지 데이터가 비어 있습니다.")
+    name = Path(str(body.get("filename") or "cached.png")).name or "cached.png"
+    return data, name
+
+
+async def _load_image_bytes_from_req(body: dict) -> tuple[bytes, str]:
+    cached = _decode_image_b64(body)
+    if cached:
+        return cached
+    gdrive_name = _clean_rel_path(body.get("gdrive_name", "")) if body.get("gdrive_name") else ""
+    if gdrive_name:
+        return await _gdrive_cat(gdrive_name), gdrive_name
+
+    filename = Path(body.get("filename", "")).name
+    subfolder = body.get("subfolder", "").strip("/\\")
+    if not filename:
+        raise ValueError("filename required")
+    out_dir = Path(folder_paths.get_output_directory())
+    src = (out_dir / subfolder / filename) if subfolder else (out_dir / filename)
+    if not src.exists():
+        raise FileNotFoundError("Local image not found")
+    return src.read_bytes(), filename
+
+
+def _run_sora_inference(img_bytes: bytes, threshold: float = 0.35) -> list[dict]:
+    import numpy as np
+    from PIL import Image
+
+    sess = _get_sora_session()
+    inp_meta = sess.get_inputs()[0]
+    shape = inp_meta.shape
+    in_h = int(shape[2]) if len(shape) >= 4 and isinstance(shape[2], int) else 560
+    in_w = int(shape[3]) if len(shape) >= 4 and isinstance(shape[3], int) else 560
+
+    im = Image.open(io.BytesIO(img_bytes)).convert("RGB")
+    orig_w, orig_h = im.size
+    resized = im.resize((in_w, in_h), Image.Resampling.BILINEAR)
+    arr = np.asarray(resized, dtype=np.float32) / 255.0
+    mean = np.array([0.485, 0.456, 0.406], dtype=np.float32)
+    std = np.array([0.229, 0.224, 0.225], dtype=np.float32)
+    arr = (arr - mean) / std
+    tensor = np.transpose(arr, (2, 0, 1))[None, ...]
+
+    outputs = sess.run(None, {inp_meta.name: tensor})
+    # RF-DETR ONNX standard outputs: dets/boxes [1, N, 4] (cx, cy, w, h normalized), labels/logits [1, N, C], optional masks [1, N, Hm, Wm]
+    boxes = None
+    logits = None
+    for out in outputs:
+        if out.ndim == 3 and out.shape[-1] == 4 and boxes is None:
+            boxes = out[0]
+        elif out.ndim == 3 and out.shape[-1] != 4 and logits is None:
+            logits = out[0]
+
+    if boxes is None or logits is None:
+        return []
+
+    # Sigmoid on logits
+    probs = 1.0 / (1.0 + np.exp(-np.clip(logits, -20, 20)))
+    scores = probs.max(axis=-1)
+    class_ids = probs.argmax(axis=-1)
+
+    detections = []
+    for idx in range(len(scores)):
+        sc = float(scores[idx])
+        if sc < threshold:
+            continue
+        cx, cy, bw, bh = [float(v) for v in boxes[idx]]
+        # Handle both normalized [0..1] and pixel coordinates
+        if max(abs(cx), abs(cy), abs(bw), abs(bh)) <= 1.5:
+            x1 = int(max(0, (cx - bw / 2.0) * orig_w))
+            y1 = int(max(0, (cy - bh / 2.0) * orig_h))
+            x2 = int(min(orig_w, (cx + bw / 2.0) * orig_w))
+            y2 = int(min(orig_h, (cy + bh / 2.0) * orig_h))
+        else:
+            sx, sy = orig_w / float(in_w), orig_h / float(in_h)
+            x1 = int(max(0, (cx - bw / 2.0) * sx))
+            y1 = int(max(0, (cy - bh / 2.0) * sy))
+            x2 = int(min(orig_w, (cx + bw / 2.0) * sx))
+            y2 = int(min(orig_h, (cy + bh / 2.0) * sy))
+        if x2 <= x1 + 2 or y2 <= y1 + 2:
+            continue
+        detections.append({
+            "id": len(detections),
+            "class_id": int(class_ids[idx]),
+            "score": round(sc, 3),
+            "box": [x1, y1, x2, y2],
+        })
+    detections.sort(key=lambda d: d["score"], reverse=True)
+    return detections[:24]
+
+
+@routes.post("/mobile_api/gemini_char")
+async def gemini_character_lookup(request: web.Request) -> web.Response:
+    """Proxy Google AI Gemini API call with Google Search grounding (API key is never written to disk)."""
+    try:
+        body = await request.json()
+        api_key = (body.get("api_key") or "").strip()
+        prompt = (body.get("prompt") or "").strip()
+        model = (body.get("model") or "gemini-2.5-flash").strip()
+        if not api_key:
+            return web.json_response({"error": "설정 탭에서 Google AI API 키를 먼저 입력하세요."}, status=400)
+        if not prompt:
+            return web.json_response({"error": "프롬프트가 비어 있습니다."}, status=400)
+
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
+        payload = json.dumps({
+            "contents": [{"parts": [{"text": prompt}]}],
+            "tools": [{"google_search": {}}],
+        }).encode("utf-8")
+
+        def _call():
+            req = urllib.request.Request(
+                url, data=payload,
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=45) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+
+        res_json = await asyncio.to_thread(_call)
+        candidates = res_json.get("candidates") or []
+        if not candidates:
+            return web.json_response({"error": "Gemini 응답이 비어 있습니다."}, status=502)
+        parts = candidates[0].get("content", {}).get("parts", [])
+        text = "\n".join(p.get("text", "") for p in parts if p.get("text")).strip()
+        return web.json_response({"status": "ok", "text": text})
+    except urllib.error.HTTPError as he:
+        detail = he.read().decode("utf-8", errors="ignore")
+        return web.json_response({"error": f"Gemini API 오류 ({he.code}): {detail[:240]}"}, status=he.code)
+    except Exception as exc:
+        return web.json_response({"error": str(exc)}, status=500)
+
+
+@routes.get("/mobile_api/sora/status")
+async def sora_status(request: web.Request) -> web.Response:
+    has_ort = True
+    try:
+        import onnxruntime  # noqa: F401
+    except Exception:
+        has_ort = False
+    return web.json_response({
+        "onnxruntime": has_ort,
+        "model_ready": SORA_MODEL_PATH.exists() and SORA_MODEL_PATH.stat().st_size > 1_000_000,
+    })
+
+
+@routes.post("/mobile_api/sora/download")
+async def sora_download(request: web.Request) -> web.Response:
+    try:
+        SORA_MODEL_PATH.parent.mkdir(parents=True, exist_ok=True)
+        def _dl():
+            req = urllib.request.Request(SORA_MODEL_URL, headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=180) as resp:
+                with SORA_MODEL_PATH.open("wb") as f:
+                    shutil.copyfileobj(resp, f)
+        await asyncio.to_thread(_dl)
+        return web.json_response({"status": "ok", "size": SORA_MODEL_PATH.stat().st_size})
+    except Exception as exc:
+        return web.json_response({"error": str(exc)}, status=500)
+
+
+@routes.post("/mobile_api/sora/detect")
+async def sora_detect(request: web.Request) -> web.Response:
+    try:
+        body = await request.json()
+        threshold = float(body.get("threshold", 0.35))
+        img_bytes, _ = await _load_image_bytes_from_req(body)
+        dets = await asyncio.to_thread(_run_sora_inference, img_bytes, threshold)
+        return web.json_response({"status": "ok", "detections": dets})
+    except Exception as exc:
+        return web.json_response({"error": str(exc)}, status=500)
+
+
+@routes.post("/mobile_api/sora/censor")
+async def sora_censor(request: web.Request) -> web.Response:
+    """Apply mosaic, blur, or black bar to selected boxes in memory and return PNG data URL."""
+    try:
+        from PIL import Image, ImageDraw, ImageFilter
+
+        body = await request.json()
+        mode = body.get("mode", "mosaic")
+        boxes = body.get("boxes") or []
+        strength = max(4, min(48, int(body.get("strength", 16))))
+        img_bytes, fname = await _load_image_bytes_from_req(body)
+
+        im = Image.open(io.BytesIO(img_bytes)).convert("RGB")
+        draw = ImageDraw.Draw(im)
+        for box in boxes:
+            x1, y1, x2, y2 = [int(v) for v in box]
+            if x2 <= x1 or y2 <= y1:
+                continue
+            region = im.crop((x1, y1, x2, y2))
+            if mode == "mosaic":
+                w, h = region.size
+                sw = max(1, w // strength)
+                sh = max(1, h // strength)
+                pix = region.resize((sw, sh), Image.Resampling.NEAREST).resize((w, h), Image.Resampling.NEAREST)
+                im.paste(pix, (x1, y1))
+            elif mode == "blur":
+                im.paste(region.filter(ImageFilter.GaussianBlur(radius=strength)), (x1, y1))
+            else:
+                draw.rectangle([x1, y1, x2, y2], fill=(10, 10, 14))
+
+        buf = io.BytesIO()
+        im.save(buf, format="PNG")
+        b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+        return web.json_response({"status": "ok", "data_url": f"data:image/png;base64,{b64}", "filename": f"censored_{Path(fname).stem}.png"})
+    except Exception as exc:
+        return web.json_response({"error": str(exc)}, status=500)
+
+
+@routes.post("/mobile_api/sora/inpaint_mask")
+async def sora_inpaint_mask(request: web.Request) -> web.Response:
+    """Save source image + alpha mask PNG into ComfyUI/input/ for 1-tap SORA region inpainting."""
+    try:
+        from PIL import Image, ImageDraw
+
+        body = await request.json()
+        boxes = body.get("boxes") or []
+        pad = int(body.get("pad", 16))
+        img_bytes, fname = await _load_image_bytes_from_req(body)
+
+        im = Image.open(io.BytesIO(img_bytes)).convert("RGB")
+        w, h = im.size
+        mask = Image.new("RGBA", (w, h), (0, 0, 0, 255))
+        draw = ImageDraw.Draw(mask)
+        for box in boxes:
+            x1, y1, x2, y2 = [int(v) for v in box]
+            draw.rectangle([max(0, x1 - pad), max(0, y1 - pad), min(w, x2 + pad), min(h, y2 + pad)], fill=(255, 255, 255, 0))
+
+        in_dir = Path(folder_paths.get_input_directory())
+        in_dir.mkdir(parents=True, exist_ok=True)
+        stem = Path(fname).stem
+        src_name = f"inpaint_src_{stem}.png"
+        msk_name = f"inpaint_msk_{stem}.png"
+        im.save(in_dir / src_name, format="PNG")
+        mask.save(in_dir / msk_name, format="PNG")
+        return web.json_response({"status": "ok", "input_name": src_name, "mask_name": msk_name})
+    except Exception as exc:
+        return web.json_response({"error": str(exc)}, status=500)
+
+
+
+TOONOUT_MODEL_URL = "https://huggingface.co/yeshunguang12/NAI-SORA/resolve/main/censor/bg/toonout.onnx"
+TOONOUT_MODEL_PATH = EXT_DIR / "models" / "toonout.onnx"
+_TOONOUT_SESSION = None
+
+
+def _get_toonout_session():
+    global _TOONOUT_SESSION
+    if _TOONOUT_SESSION is not None:
+        return _TOONOUT_SESSION
+    import onnxruntime as ort
+    if not TOONOUT_MODEL_PATH.exists():
+        raise FileNotFoundError("toonout.onnx 모델이 아직 다운로드되지 않았습니다.")
+    _TOONOUT_SESSION = ort.InferenceSession(str(TOONOUT_MODEL_PATH), providers=["CPUExecutionProvider"])
+    return _TOONOUT_SESSION
+
+
+def _run_toonout_matte(img_bytes: bytes):
+    """Run toonout.onnx (BiRefNet) and return (RGB PIL Image, L-mode alpha mask PIL Image)."""
+    import numpy as np
+    from PIL import Image
+
+    sess = _get_toonout_session()
+    inp = sess.get_inputs()[0]
+    shape = inp.shape
+    in_h = int(shape[2]) if len(shape) >= 4 and isinstance(shape[2], int) else 1024
+    in_w = int(shape[3]) if len(shape) >= 4 and isinstance(shape[3], int) else 1024
+
+    orig = Image.open(io.BytesIO(img_bytes)).convert("RGB")
+    ow, oh = orig.size
+    resized = orig.resize((in_w, in_h), Image.Resampling.BILINEAR)
+    arr = np.asarray(resized, dtype=np.float32) / 255.0
+    mean = np.array([0.485, 0.456, 0.406], dtype=np.float32)
+    std = np.array([0.229, 0.224, 0.225], dtype=np.float32)
+    arr = (arr - mean) / std
+    dtype = np.float16 if "float16" in (inp.type or "") else np.float32
+    tensor = np.transpose(arr, (2, 0, 1))[None, ...].astype(dtype)
+
+    out = sess.run(None, {inp.name: tensor})[0]
+    pred = np.squeeze(out).astype(np.float32)
+    if pred.min() < 0.0 or pred.max() > 1.0:
+        pred = 1.0 / (1.0 + np.exp(-np.clip(pred, -20.0, 20.0)))
+    pred = (pred - pred.min()) / (pred.max() - pred.min() + 1e-8)
+    mask = Image.fromarray((pred * 255.0).clip(0, 255).astype(np.uint8), mode="L").resize((ow, oh), Image.Resampling.BILINEAR)
+    return orig, mask
+
+
+@routes.get("/mobile_api/bg/status")
+async def bg_status(request: web.Request) -> web.Response:
+    has_ort = True
+    try:
+        import onnxruntime  # noqa: F401
+    except Exception:
+        has_ort = False
+    return web.json_response({
+        "onnxruntime": has_ort,
+        "model_ready": TOONOUT_MODEL_PATH.exists() and TOONOUT_MODEL_PATH.stat().st_size > 1_000_000,
+    })
+
+
+@routes.post("/mobile_api/bg/download")
+async def bg_download(request: web.Request) -> web.Response:
+    try:
+        TOONOUT_MODEL_PATH.parent.mkdir(parents=True, exist_ok=True)
+        def _dl():
+            req = urllib.request.Request(TOONOUT_MODEL_URL, headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=240) as resp:
+                with TOONOUT_MODEL_PATH.open("wb") as f:
+                    shutil.copyfileobj(resp, f)
+        await asyncio.to_thread(_dl)
+        return web.json_response({"status": "ok", "size": TOONOUT_MODEL_PATH.stat().st_size})
+    except Exception as exc:
+        return web.json_response({"error": str(exc)}, status=500)
+
+
+@routes.post("/mobile_api/bg/remove")
+async def bg_remove(request: web.Request) -> web.Response:
+    """Remove background with toonout.onnx and return transparent PNG data URL."""
+    try:
+        body = await request.json()
+        img_bytes, fname = await _load_image_bytes_from_req(body)
+        def _proc():
+            orig, mask = _run_toonout_matte(img_bytes)
+            rgba = orig.convert("RGBA")
+            rgba.putalpha(mask)
+            buf = io.BytesIO()
+            rgba.save(buf, format="PNG")
+            return base64.b64encode(buf.getvalue()).decode("ascii")
+        b64 = await asyncio.to_thread(_proc)
+        return web.json_response({"status": "ok", "data_url": f"data:image/png;base64,{b64}", "filename": f"nobg_{Path(fname).stem}.png"})
+    except Exception as exc:
+        return web.json_response({"error": str(exc)}, status=500)
+
+
+@routes.post("/mobile_api/parallax")
+async def make_parallax_webp(request: web.Request) -> web.Response:
+    """Generate a smooth 2.5D parallax animated WebP (3s loop) using toonout matte if available."""
+    try:
+        import math
+        from PIL import Image, ImageFilter
+
+        body = await request.json()
+        img_bytes, fname = await _load_image_bytes_from_req(body)
+        frames_count = max(16, min(48, int(body.get("frames", 28))))
+
+        def _render():
+            orig = Image.open(io.BytesIO(img_bytes)).convert("RGB")
+            # Scale down to mobile-friendly size for fast encoding
+            max_side = 768
+            if max(orig.size) > max_side:
+                ratio = max_side / float(max(orig.size))
+                orig = orig.resize((int(orig.width * ratio), int(orig.height * ratio)), Image.Resampling.LANCZOS)
+            w, h = orig.size
+
+            fg_rgba = None
+            bg_img = orig
+            if TOONOUT_MODEL_PATH.exists():
+                try:
+                    buf0 = io.BytesIO()
+                    orig.save(buf0, format="PNG")
+                    _, mask = _run_toonout_matte(buf0.getvalue())
+                    fg_rgba = orig.convert("RGBA")
+                    fg_rgba.putalpha(mask)
+                    bg_img = orig.filter(ImageFilter.GaussianBlur(radius=3))
+                except Exception:
+                    fg_rgba = None
+
+            # Prepare slightly oversized canvas for parallax margin
+            pad_x = max(14, int(w * 0.045))
+            pad_y = max(10, int(h * 0.03))
+            bg_big = bg_img.resize((w + pad_x * 2, h + pad_y * 2), Image.Resampling.BILINEAR)
+            fg_big = fg_rgba.resize((w + pad_x * 2, h + pad_y * 2), Image.Resampling.BILINEAR) if fg_rgba else None
+
+            out_frames = []
+            for i in range(frames_count):
+                ang = (2.0 * math.pi * i) / frames_count
+                dx_bg = int(math.cos(ang) * pad_x * 0.55)
+                dy_bg = int(math.sin(ang) * pad_y * 0.45)
+                frame = bg_big.crop((pad_x + dx_bg, pad_y + dy_bg, pad_x + dx_bg + w, pad_y + dy_bg + h)).convert("RGBA")
+                if fg_big is not None:
+                    dx_fg = int(-math.cos(ang) * pad_x * 0.45)
+                    dy_fg = int(-math.sin(ang) * pad_y * 0.35)
+                    fg_crop = fg_big.crop((pad_x + dx_fg, pad_y + dy_fg, pad_x + dx_fg + w, pad_y + dy_fg + h))
+                    frame.alpha_composite(fg_crop)
+                out_frames.append(frame.convert("RGB"))
+
+            buf = io.BytesIO()
+            out_frames[0].save(
+                buf, format="WEBP", save_all=True, append_images=out_frames[1:],
+                duration=85, loop=0, quality=84, method=4,
+            )
+            return base64.b64encode(buf.getvalue()).decode("ascii")
+
+        b64 = await asyncio.to_thread(_render)
+        return web.json_response({"status": "ok", "data_url": f"data:image/webp;base64,{b64}", "filename": f"parallax_{Path(fname).stem}.webp"})
+    except Exception as exc:
+        return web.json_response({"error": str(exc)}, status=500)
+
+
+@routes.post("/mobile_api/canvas_inpaint")
+async def canvas_inpaint_upload(request: web.Request) -> web.Response:
+    """Save painted touch/Apple Pencil mask + source image into ComfyUI/input/ for inpainting."""
+    try:
+        from PIL import Image
+        body = await request.json()
+        mask_data_url = body.get("mask_data_url", "")
+        if "," not in mask_data_url:
+            return web.json_response({"error": "마스크 데이터가 비어 있습니다."}, status=400)
+        img_bytes, fname = await _load_image_bytes_from_req(body)
+        im = Image.open(io.BytesIO(img_bytes)).convert("RGB")
+        mask_raw = base64.b64decode(mask_data_url.split(",", 1)[1])
+        painted = Image.open(io.BytesIO(mask_raw)).convert("RGBA").resize(im.size, Image.Resampling.BILINEAR)
+
+        # Painted pixels have alpha > 20 -> ComfyUI LoadImageMask(alpha) treats alpha=0 as masked (inpaint area)
+        import numpy as np
+        pa = np.asarray(painted)[:, :, 3]
+        comfy_alpha = np.where(pa > 20, 0, 255).astype(np.uint8)
+        out_mask = Image.new("RGBA", im.size, (255, 255, 255, 255))
+        out_mask.putalpha(Image.fromarray(comfy_alpha, mode="L"))
+
+        in_dir = Path(folder_paths.get_input_directory())
+        in_dir.mkdir(parents=True, exist_ok=True)
+        stem = Path(fname).stem
+        src_name = f"brush_src_{stem}.png"
+        msk_name = f"brush_msk_{stem}.png"
+        im.save(in_dir / src_name, format="PNG")
+        out_mask.save(in_dir / msk_name, format="PNG")
+        return web.json_response({"status": "ok", "input_name": src_name, "mask_name": msk_name})
+    except Exception as exc:
+        return web.json_response({"error": str(exc)}, status=500)
+
+
+@routes.post("/mobile_api/canvas_erase")
+async def canvas_erase_watermark(request: web.Request) -> web.Response:
+    """Instant watermark/signature eraser on painted area using OpenCV Telea inpaint (fallback: Pillow blur)."""
+    try:
+        import numpy as np
+        from PIL import Image, ImageFilter
+
+        body = await request.json()
+        mask_data_url = body.get("mask_data_url", "")
+        if "," not in mask_data_url:
+            return web.json_response({"error": "지울 영역을 먼저 칠하세요."}, status=400)
+        img_bytes, fname = await _load_image_bytes_from_req(body)
+
+        def _erase():
+            im = Image.open(io.BytesIO(img_bytes)).convert("RGB")
+            mask_raw = base64.b64decode(mask_data_url.split(",", 1)[1])
+            painted = Image.open(io.BytesIO(mask_raw)).convert("RGBA").resize(im.size, Image.Resampling.BILINEAR)
+            m_arr = (np.asarray(painted)[:, :, 3] > 20).astype(np.uint8) * 255
+            try:
+                import cv2
+                bgr = cv2.cvtColor(np.asarray(im), cv2.COLOR_RGB2BGR)
+                res_bgr = cv2.inpaint(bgr, m_arr, 5, cv2.INPAINT_TELEA)
+                out_im = Image.fromarray(cv2.cvtColor(res_bgr, cv2.COLOR_BGR2RGB))
+            except Exception:
+                blurred = im.filter(ImageFilter.GaussianBlur(radius=14))
+                out_im = Image.composite(blurred, im, Image.fromarray(m_arr, mode="L"))
+            buf = io.BytesIO()
+            out_im.save(buf, format="PNG")
+            return base64.b64encode(buf.getvalue()).decode("ascii")
+
+        b64 = await asyncio.to_thread(_erase)
+        return web.json_response({"status": "ok", "data_url": f"data:image/png;base64,{b64}", "filename": f"erased_{Path(fname).stem}.png"})
+    except Exception as exc:
+        return web.json_response({"error": str(exc)}, status=500)
+
+
+@routes.post("/mobile_api/reference/extract")
+async def reference_extract_and_stage(request: web.Request) -> web.Response:
+    """Upload 1 reference image -> save to ComfyUI/input/ for likeness i2i + optionally extract appearance/outfit tags via Gemini Vision."""
+    try:
+        from PIL import Image
+
+        body = await request.json()
+        image_data_url = body.get("image_data_url", "")
+        include_outfit = bool(body.get("include_outfit", False))
+        api_key = (body.get("api_key") or "").strip()
+        model = (body.get("model") or "gemini-2.5-flash").strip()
+
+        if "," not in image_data_url:
+            return web.json_response({"error": "레퍼런스 이미지를 먼저 선택하세요."}, status=400)
+        header, b64_img = image_data_url.split(",", 1)
+        raw_bytes = base64.b64decode(b64_img)
+
+        in_dir = Path(folder_paths.get_input_directory())
+        in_dir.mkdir(parents=True, exist_ok=True)
+        ref_name = "ref_character_active.png"
+        Image.open(io.BytesIO(raw_bytes)).convert("RGB").save(in_dir / ref_name, format="PNG")
+
+        tags_text = ""
+        if api_key:
+            mime = "image/png"
+            if "jpeg" in header or "jpg" in header:
+                mime = "image/jpeg"
+            elif "webp" in header:
+                mime = "image/webp"
+            scope_desc = (
+                "hair length, hairstyle, hair color, bangs, eye color, eye shape, hair accessories, animal ears/horns/wings, neckwear, AND the character's outfit/clothing details"
+                if include_outfit else
+                "ONLY hair length, hairstyle, hair color, bangs, eye color, eye shape, hair accessories, animal ears/horns/wings, facial markings, neckwear (DO NOT include outfit, pose, expression, or background)"
+            )
+            prompt = (
+                f"Analyze this anime character image and output ONLY comma-separated Danbooru tags (use spaces instead of underscores) "
+                f"describing {scope_desc}. Output raw comma-separated English tags only with no explanation."
+            )
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
+            payload = json.dumps({
+                "contents": [{
+                    "parts": [
+                        {"text": prompt},
+                        {"inline_data": {"mime_type": mime, "data": b64_img}},
+                    ]
+                }]
+            }).encode("utf-8")
+
+            def _call():
+                req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"}, method="POST")
+                with urllib.request.urlopen(req, timeout=45) as resp:
+                    return json.loads(resp.read().decode("utf-8"))
+
+            res_json = await asyncio.to_thread(_call)
+            parts = (res_json.get("candidates") or [{}])[0].get("content", {}).get("parts", [])
+            tags_text = " ".join(p.get("text", "") for p in parts if p.get("text")).strip()
+
+        return web.json_response({"status": "ok", "input_name": ref_name, "tags": tags_text})
+    except Exception as exc:
+        return web.json_response({"error": str(exc)}, status=500)
+
+
+@routes.get("/mobile_api/bootstrap")
+async def get_bootstrap(request: web.Request) -> web.Response:
+    unets = _safe_list("diffusion_models") or _safe_list("unet")
+    clips = _safe_list("text_encoders") or _safe_list("clip")
+    vaes = _safe_list("vae")
+    loras = _safe_list("loras")
+    samplers, schedulers = _get_ksampler_choices()
+    rtx_info = _inspect_rtx_schema()
+    db = _ensure_tag_db()
+
+    return web.json_response({
+        "models": {"unets": unets, "clips": clips, "vaes": vaes, "loras": loras},
+        "samplers": samplers,
+        "schedulers": schedulers,
+        "capabilities": {
+            "dp_random": "DPRandomGenerator" in nodes.NODE_CLASS_MAPPINGS,
+            "rtx_upscale": rtx_info["installed"],
+            "rtx_is_v3_combo": rtx_info["is_v3_combo"],
+            "color_match": "ColorMatch" in nodes.NODE_CLASS_MAPPINGS,
+            "save_webp": "SaveAnimatedWEBP" in nodes.NODE_CLASS_MAPPINGS,
+            "anima_save": "AnimaSaveImage" in nodes.NODE_CLASS_MAPPINGS,
+            "tag_count": len(db),
+            "tag_source": _TAG_DB_SOURCE,
+            "gdrive_outputs": bool(os.environ.get("ANIMA_GDRIVE_OUTPUTS", "").strip()),
+        },
+        "presets": _load_presets(),
+    })
+
+
+@routes.get("/mobile_api/cache/image")
+async def take_ui_cache_image(request: web.Request) -> web.StreamResponse:
+    name = Path(request.query.get("name", "")).name
+    if not name:
+        return web.json_response({"error": "name required"}, status=400)
+    f = UI_CACHE_DIR / name
+    if not f.is_file():
+        return web.json_response({"error": "not found"}, status=404)
+    data = f.read_bytes()
+    f.unlink(missing_ok=True)
+    ext = f.suffix.lower()
+    ctype = "image/webp" if ext == ".webp" else "image/png" if ext == ".png" else "application/octet-stream"
+    return web.Response(body=data, content_type=ctype, headers={"Cache-Control": "no-store"})
+
+
+@routes.get("/mobile_api/presets")
+async def get_presets(request: web.Request) -> web.Response:
+    return web.json_response(_load_presets())
+
+
+@routes.post("/mobile_api/presets")
+async def post_presets(request: web.Request) -> web.Response:
+    try:
+        payload = await request.json()
+        if not isinstance(payload, dict) or "categories" not in payload:
+            return web.json_response({"error": "Invalid preset format"}, status=400)
+        _save_presets(payload)
+        _sync_presets_to_gdrive()
+        return web.json_response({"status": "ok"})
+    except Exception as exc:
+        return web.json_response({"error": str(exc)}, status=500)
+
+
+
+@routes.get("/mobile_api/presets_sync")
+async def presets_sync_status(request: web.Request) -> web.Response:
+    return web.json_response({"enabled": _rclone_base_cmd() is not None and bool(os.environ.get("ANIMA_RCLONE_TARGET", "").strip()), **_PRESET_SYNC})
+
+
+# ---------------- 앱 안에서 업데이트 (GitHub) ----------------
+# 코드 파일만 교체한다. 내 프리셋(user_presets.json)·기본 프리셋(default_presets.json)·태그 사전 등은 건드리지 않는다.
+UPDATE_REPO = os.environ.get("ANIMA_UPDATE_REPO", "miyabi36/anima-sora").strip()
+UPDATE_BRANCH = os.environ.get("ANIMA_UPDATE_BRANCH", "main").strip()
+UPDATE_EXT = {".py", ".html", ".txt", ".md"}
+UPDATE_SKIP = {"user_presets.json", "default_presets.json", "danbooru.csv", "random_artists.txt"}
+_UPDATE_CACHE: dict = {"at": 0.0, "files": None}
+
+
+def _download_update_files() -> dict[str, bytes]:
+    import hashlib  # noqa: F401
+    url = os.environ.get("ANIMA_UPDATE_URL", "").strip() or f"https://codeload.github.com/{UPDATE_REPO}/zip/refs/heads/{UPDATE_BRANCH}"
+    req = urllib.request.Request(url, headers={"User-Agent": "AnimaSora-Updater"})
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        data = resp.read()
+    files: dict[str, bytes] = {}
+    with zipfile.ZipFile(io.BytesIO(data)) as zf:
+        names = [n for n in zf.namelist() if not n.endswith("/")]
+        for n in names:
+            parts = n.split("/")[1:]  # GitHub zip의 최상위 폴더 제거
+            if parts and parts[0] == "ComfyUI-AnimaMobileUI":
+                parts = parts[1:]
+            if not parts or any(p in ("", ".", "..") or p.startswith(".") for p in parts):
+                continue
+            rel = "/".join(parts)
+            if Path(rel).suffix.lower() not in UPDATE_EXT or Path(rel).name in UPDATE_SKIP:
+                continue
+            if rel.upper() in ("LICENSE", "LICENSE.MD") or rel.startswith(("docs/", "tests/")):
+                continue
+            files[rel] = zf.read(n)
+    if "__init__.py" not in files or "web/index.html" not in files:
+        raise RuntimeError("레포 구조가 올바르지 않습니다 (__init__.py, web/index.html 없음)")
+    return files
+
+
+def _diff_update(files: dict[str, bytes]) -> list[str]:
+    changed = []
+    for rel, blob in sorted(files.items()):
+        p = EXT_DIR / rel
+        try:
+            same = p.exists() and p.read_bytes() == blob
+        except Exception:
+            same = False
+        if not same:
+            changed.append(rel)
+    return changed
+
+
+@routes.get("/mobile_api/update/check")
+async def update_check(request: web.Request) -> web.Response:
+    try:
+        files = await asyncio.to_thread(_download_update_files)
+        _UPDATE_CACHE.update(at=time.time(), files=files)
+        changed = _diff_update(files)
+        return web.json_response({"repo": UPDATE_REPO, "available": bool(changed), "changed": changed})
+    except Exception as exc:
+        return web.json_response({"repo": UPDATE_REPO, "error": f"{type(exc).__name__}: {exc}"[:300]}, status=502)
+
+
+@routes.post("/mobile_api/update/apply")
+async def update_apply(request: web.Request) -> web.Response:
+    try:
+        files = _UPDATE_CACHE.get("files")
+        if not files or time.time() - float(_UPDATE_CACHE.get("at") or 0) > 600:
+            files = await asyncio.to_thread(_download_update_files)
+        changed = _diff_update(files)
+        if not changed:
+            return web.json_response({"updated": [], "needs_restart": False})
+        # 파이썬 문법을 먼저 검사해서 망가진 코드로 덮어쓰지 않는다
+        for rel in changed:
+            if rel.endswith(".py"):
+                compile(files[rel], rel, "exec")
+        backup = EXT_DIR / ".update_backup"
+        shutil.rmtree(backup, ignore_errors=True)
+        for rel in changed:
+            old = EXT_DIR / rel
+            if old.exists():
+                (backup / rel).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(old, backup / rel)
+        for rel in changed:
+            dst = EXT_DIR / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            tmp = dst.with_name(dst.name + ".part")
+            tmp.write_bytes(files[rel])
+            os.replace(tmp, dst)
+        _UPDATE_CACHE.update(at=0.0, files=None)
+        return web.json_response({"updated": changed, "needs_restart": any(r.endswith(".py") for r in changed)})
+    except SyntaxError as exc:
+        return web.json_response({"error": f"새 코드에 문법 오류가 있어 적용하지 않았습니다: {exc}"[:300]}, status=500)
+    except Exception as exc:
+        return web.json_response({"error": f"{type(exc).__name__}: {exc}"[:300]}, status=500)
+
+
+@routes.post("/mobile_api/update/rollback")
+async def update_rollback(request: web.Request) -> web.Response:
+    backup = EXT_DIR / ".update_backup"
+    if not backup.exists():
+        return web.json_response({"error": "되돌릴 백업이 없습니다"}, status=404)
+    restored = []
+    for f in backup.rglob("*"):
+        if f.is_file():
+            rel = f.relative_to(backup)
+            dst = EXT_DIR / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(f, dst)
+            restored.append(str(rel))
+    return web.json_response({"restored": restored, "needs_restart": any(r.endswith(".py") for r in restored)})
+
+
+print("[AnimaMobileUI] Loaded v3 (NAI-SORA + Dynamic Wildcards)! Open /mobile on your ComfyUI URL.")
