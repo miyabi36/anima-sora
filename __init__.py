@@ -8,6 +8,7 @@ proxies such as code-server `/proxy/8188/mobile`.
 import asyncio
 import base64
 import io
+import threading
 import urllib.request
 import csv
 import json
@@ -722,6 +723,80 @@ async def gauth_poll(request: web.Request) -> web.Response:
     if state in ("denied", "expired", "error"):
         _GAUTH_PENDING.clear()
     return web.json_response({"state": state, "message": info.get("message", "")})
+
+
+# ----------------------------------------------- 기존 폴더 → 로그인 폴더 이동 ----
+_MIGRATE: dict = {"state": "idle", "msg": "", "total": 0, "left": 0}
+
+
+def _migrate_paths() -> tuple[list[str] | None, str, str]:
+    cmd = _rclone_base_cmd()
+    target = os.environ.get("ANIMA_GDRIVE_OUTPUTS", "").strip() or os.environ.get("ANIMA_RCLONE_TARGET", "").strip()
+    old = _gdrive_old_target(target)
+    return cmd, old, target
+
+
+def _rclone_count(cmd: list[str], path: str) -> tuple[int, int]:
+    import subprocess
+    r = subprocess.run(cmd + ["size", "--json", path], capture_output=True, text=True, timeout=300)
+    if r.returncode != 0:
+        # 폴더가 아예 없으면 0개로 본다
+        if "directory not found" in (r.stderr or "").lower():
+            return 0, 0
+        raise RuntimeError((r.stderr or "rclone size 실패").strip().splitlines()[-1][:200])
+    d = json.loads(r.stdout or "{}")
+    return int(d.get("count", 0)), int(d.get("bytes", 0))
+
+
+def _migrate_worker(cmd: list[str], old: str, target: str) -> None:
+    import subprocess
+    try:
+        _MIGRATE.update(state="running", msg="옮길 파일 확인 중...")
+        total, _ = _rclone_count(cmd, old)
+        _MIGRATE.update(total=total, left=total)
+        if total == 0:
+            _MIGRATE.update(state="done", msg="옮길 파일이 없습니다")
+            return
+        _MIGRATE.update(msg=f"{total}개 이동 중...")
+        # 프리셋/와일드카드 동기화 폴더는 건드리지 않고, 이미 있는 파일은 덮어쓰지 않는다
+        r = subprocess.run(
+            cmd + ["move", old, target, "--exclude", "_mobile_sync/**", "--ignore-existing",
+                   "--delete-empty-src-dirs", "--transfers", "4", "--retries", "3"],
+            capture_output=True, text=True, timeout=6 * 3600)
+        if r.returncode != 0:
+            raise RuntimeError((r.stderr or "rclone move 실패").strip().splitlines()[-1][:250])
+        try:
+            left, _ = _rclone_count(cmd, old)
+        except Exception:
+            left = 0
+        _MIGRATE.update(state="done", left=left, msg=f"{total - left}개 이동 완료" + (f" · 남은 파일 {left}개(이미 있는 파일/동기화 폴더)" if left else ""))
+    except Exception as exc:
+        _MIGRATE.update(state="error", msg=f"{type(exc).__name__}: {exc}"[:300])
+
+
+@routes.get("/mobile_api/gauth/migrate/status")
+async def gauth_migrate_status(request: web.Request) -> web.Response:
+    cmd, old, target = _migrate_paths()
+    info = {"available": bool(cmd and old), "job": dict(_MIGRATE), "old": old, "target": target}
+    if info["available"] and _MIGRATE["state"] != "running" and request.query.get("count") == "1":
+        try:
+            n, b = await asyncio.to_thread(_rclone_count, cmd, old)
+            info["count"], info["bytes"] = n, b
+        except Exception as exc:
+            info["count_error"] = str(exc)[:200]
+    return web.json_response(info)
+
+
+@routes.post("/mobile_api/gauth/migrate")
+async def gauth_migrate(request: web.Request) -> web.Response:
+    cmd, old, target = _migrate_paths()
+    if not (cmd and old):
+        return web.json_response({"error": "Google 로그인 중이고 예전 토큰 폴더가 있을 때만 쓸 수 있습니다"}, status=400)
+    if _MIGRATE["state"] == "running":
+        return web.json_response({"error": "이미 이동 중입니다"}, status=409)
+    _MIGRATE.update(state="running", msg="시작 중...", total=0, left=0)
+    threading.Thread(target=_migrate_worker, args=(cmd, old, target), daemon=True).start()
+    return web.json_response({"ok": True})
 
 
 @routes.post("/mobile_api/gauth/logout")
@@ -1878,6 +1953,42 @@ async def make_parallax_webp(request: web.Request) -> web.Response:
         return web.json_response({"error": str(exc)}, status=500)
 
 
+@routes.post("/mobile_api/frames_anim")
+async def make_frames_anim(request: web.Request) -> web.Response:
+    """원본 + 표정 차분 프레임을 번갈아 재생하는 루프 WebP (자막/흔들림 등 부가 효과 없음)."""
+    try:
+        from PIL import Image
+
+        body = await request.json()
+        img_bytes, fname = await _load_image_bytes_from_req(body)
+        variants = body.get("variants") or []
+        if not variants:
+            raise ValueError("variants가 비어 있습니다")
+        hold = max(150, min(2000, int(body.get("hold_ms", 520))))
+        flash = max(80, min(800, int(body.get("flash_ms", 200))))
+
+        def _render():
+            orig = Image.open(io.BytesIO(img_bytes)).convert("RGB")
+            if max(orig.size) > 768:
+                r = 768.0 / max(orig.size)
+                orig = orig.resize((int(orig.width * r), int(orig.height * r)), Image.Resampling.LANCZOS)
+            frames, durs = [orig], [hold]
+            for v in variants:
+                raw = base64.b64decode(str(v).split(",", 1)[-1])
+                im = Image.open(io.BytesIO(raw)).convert("RGB").resize(orig.size, Image.Resampling.LANCZOS)
+                frames += [im, orig]
+                durs += [flash, hold]
+            buf = io.BytesIO()
+            frames[0].save(buf, format="WEBP", save_all=True, append_images=frames[1:],
+                           duration=durs, loop=0, quality=86, method=4)
+            return base64.b64encode(buf.getvalue()).decode("ascii")
+
+        b64 = await asyncio.to_thread(_render)
+        return web.json_response({"status": "ok", "data_url": f"data:image/webp;base64,{b64}", "filename": f"expr_{Path(fname).stem}.webp"})
+    except Exception as exc:
+        return web.json_response({"error": str(exc)}, status=500)
+
+
 @routes.post("/mobile_api/canvas_inpaint")
 async def canvas_inpaint_upload(request: web.Request) -> web.Response:
     """Save painted touch/Apple Pencil mask + source image into ComfyUI/input/ for inpainting."""
@@ -2032,6 +2143,7 @@ async def get_bootstrap(request: web.Request) -> web.Response:
             "anima_save": "AnimaSaveImage" in nodes.NODE_CLASS_MAPPINGS,
             "spectrum": "SpectrumKSampler" in nodes.NODE_CLASS_MAPPINGS,
             "spectrum_default": (EXT_DIR.parent / ".anima_spectrum_default").exists(),
+            "wan_nodes": "Wan22ImageToVideoLatent" in nodes.NODE_CLASS_MAPPINGS,
             "tag_count": len(db),
             "tag_source": _TAG_DB_SOURCE,
             "gdrive_outputs": bool(os.environ.get("ANIMA_GDRIVE_OUTPUTS", "").strip()),
@@ -2112,6 +2224,31 @@ def _download_update_files() -> dict[str, bytes]:
     if "__init__.py" not in files or "web/index.html" not in files:
         raise RuntimeError("레포 구조가 올바르지 않습니다 (__init__.py, web/index.html 없음)")
     return files
+
+
+def _ver_tuple(v: str):
+    import re
+    parts = re.findall(r"\d+", v or "")
+    return tuple(int(x) for x in parts) if parts else None
+
+
+def _local_version() -> str:
+    try:
+        return (EXT_DIR / "version.txt").read_text(encoding="utf-8").strip()
+    except Exception:
+        return ""
+
+
+def _update_verdict(files: dict[str, bytes]) -> tuple[str, str, str]:
+    """(상태, 로컬버전, 깃허브버전). 상태: newer | same | older | unknown"""
+    lv = _local_version()
+    rv = files.get("version.txt", b"").decode("utf-8", "ignore").strip()
+    lt, rt = _ver_tuple(lv), _ver_tuple(rv)
+    if rt is None:
+        return "unknown", lv, rv
+    if lt is None or rt > lt:
+        return "newer", lv, rv
+    return ("same" if rt == lt else "older"), lv, rv
 
 
 def _diff_update(files: dict[str, bytes]) -> list[str]:
@@ -2205,13 +2342,139 @@ async def spectrum_install(request: web.Request) -> web.Response:
     return web.json_response({"ok": True, "msg": _SPECTRUM_JOB["msg"], "needs_restart": "SpectrumKSampler" not in nodes.NODE_CLASS_MAPPINGS})
 
 
+# ---------------- Wan 2.2 (TI2V 5B) AI 영상 움짤: 모델 선택 설치 ----------------
+_WAN_HF22 = "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files"
+_WAN_HF21 = "https://huggingface.co/Comfy-Org/Wan_2.1_ComfyUI_repackaged/resolve/main/split_files"
+WAN_FILES = [
+    ("diffusion_models", "wan2.2_ti2v_5B_fp16.safetensors", f"{_WAN_HF22}/diffusion_models/wan2.2_ti2v_5B_fp16.safetensors"),
+    ("vae", "wan2.2_vae.safetensors", f"{_WAN_HF22}/vae/wan2.2_vae.safetensors"),
+    ("text_encoders", "umt5_xxl_fp8_e4m3fn_scaled.safetensors", f"{_WAN_HF21}/text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors"),
+]
+_WAN_JOB = {"state": "idle", "msg": "", "file": "", "done": 0, "total": 0}
+
+
+def _wan_dirs(kind: str) -> list:
+    names = [kind] + (["unet"] if kind == "diffusion_models" else ["clip"] if kind == "text_encoders" else [])
+    out = []
+    for n in names:
+        try:
+            out += [Path(x) for x in folder_paths.get_folder_paths(n)]
+        except Exception:
+            pass
+    return out
+
+
+def _wan_dir(kind: str) -> Path:
+    ds = _wan_dirs(kind)
+    if not ds:
+        raise RuntimeError(f"{kind} 폴더를 찾을 수 없습니다")
+    for d in ds:  # 기본 설치 위치(models/diffusion_models 등)를 우선
+        if d.name == kind:
+            return d
+    return ds[0]
+
+
+def _wan_has(kind: str, name: str) -> bool:
+    return any((d / name).is_file() for d in _wan_dirs(kind))
+
+
+def _wan_present() -> dict:
+    return {name: _wan_has(kind, name) for kind, name, _ in WAN_FILES}
+
+
+def _wan_worker() -> None:
+    _WAN_JOB.update(state="running", msg="", file="", done=0, total=0)
+    try:
+        for kind, name, url in WAN_FILES:
+            if _wan_has(kind, name):
+                continue
+            target = _wan_dir(kind) / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            part = target.with_suffix(target.suffix + ".part")
+            url = os.environ.get("ANIMA_WAN_BASE", "").rstrip("/") + "/" + name if os.environ.get("ANIMA_WAN_BASE") else url
+            _WAN_JOB.update(file=name, done=0, total=0)
+            req = urllib.request.Request(url, headers={"User-Agent": "AnimaSora-Installer"})
+            with urllib.request.urlopen(req, timeout=60) as resp, open(part, "wb") as fh:
+                _WAN_JOB["total"] = int(resp.headers.get("Content-Length") or 0)
+                while True:
+                    chunk = resp.read(1 << 20)
+                    if not chunk:
+                        break
+                    fh.write(chunk)
+                    _WAN_JOB["done"] += len(chunk)
+            part.replace(target)
+        _WAN_JOB.update(state="done", msg="다운로드 완료", file="")
+    except Exception as exc:
+        _WAN_JOB.update(state="error", msg=f"{type(exc).__name__}: {exc}"[:300])
+
+
+@routes.get("/mobile_api/wan/status")
+async def wan_status(request: web.Request) -> web.Response:
+    files = _wan_present()
+    return web.json_response({
+        "files": files,
+        "models_ready": all(files.values()),
+        "nodes_ready": "Wan22ImageToVideoLatent" in nodes.NODE_CLASS_MAPPINGS and "ModelSamplingSD3" in nodes.NODE_CLASS_MAPPINGS,
+        "job": dict(_WAN_JOB),
+    })
+
+
+@routes.post("/mobile_api/wan/install")
+async def wan_install(request: web.Request) -> web.Response:
+    if _WAN_JOB.get("state") == "running":
+        return web.json_response({"error": "이미 다운로드 중입니다"}, status=409)
+    if all(_wan_present().values()):
+        return web.json_response({"ok": True, "msg": "이미 설치되어 있습니다"})
+    _WAN_JOB.update(state="running", msg="", file="", done=0, total=0)
+    threading.Thread(target=_wan_worker, daemon=True).start()
+    return web.json_response({"ok": True, "started": True})
+
+
+
+@routes.post("/mobile_api/queue_batch")
+async def queue_batch(request: web.Request) -> web.Response:
+    """워크플로우 여러 개를 서버 안에서 /prompt 로 연속 등록 (터널 왕복 지연 제거)."""
+    import aiohttp
+
+    try:
+        body = await request.json()
+        items = (body.get("prompts") or [])[:100]
+        client_id = body.get("client_id")
+        port = getattr(PromptServer.instance, "port", None) or 8188
+        url = f"http://127.0.0.1:{port}/prompt"
+        results = []
+        async with aiohttp.ClientSession() as sess:
+            for wf in items:
+                payload = {"prompt": wf}
+                if client_id:
+                    payload["client_id"] = client_id
+                async with sess.post(url, json=payload) as r:
+                    try:
+                        data = await r.json()
+                    except Exception:
+                        data = {}
+                    if r.status == 200 and data.get("prompt_id"):
+                        results.append({"ok": True, "prompt_id": data["prompt_id"]})
+                    else:
+                        err = (data.get("error") or {}).get("message") if isinstance(data.get("error"), dict) else data.get("error")
+                        results.append({"ok": False, "error": str(err or data.get("node_errors") or f"HTTP {r.status}")[:300]})
+                        break
+        return web.json_response({"results": results})
+    except Exception as exc:
+        return web.json_response({"error": str(exc)}, status=500)
+
+
 @routes.get("/mobile_api/update/check")
 async def update_check(request: web.Request) -> web.Response:
     try:
         files = await asyncio.to_thread(_download_update_files)
         _UPDATE_CACHE.update(at=time.time(), files=files)
+        verdict, lv, rv = _update_verdict(files)
         changed = _diff_update(files)
-        return web.json_response({"repo": UPDATE_REPO, "available": bool(changed), "changed": changed})
+        # 깃허브 버전이 더 높을 때만 업데이트 대상 (버전 정보가 없는 레포는 파일 차이로 판단)
+        available = bool(changed) if verdict == "unknown" else verdict == "newer"
+        return web.json_response({"repo": UPDATE_REPO, "available": available, "changed": changed if available else [],
+                                  "verdict": verdict, "local_version": lv, "remote_version": rv})
     except Exception as exc:
         return web.json_response({"repo": UPDATE_REPO, "error": f"{type(exc).__name__}: {exc}"[:300]}, status=502)
 
@@ -2222,6 +2485,9 @@ async def update_apply(request: web.Request) -> web.Response:
         files = _UPDATE_CACHE.get("files")
         if not files or time.time() - float(_UPDATE_CACHE.get("at") or 0) > 600:
             files = await asyncio.to_thread(_download_update_files)
+        verdict, lv, rv = _update_verdict(files)
+        if verdict in ("same", "older"):
+            return web.json_response({"updated": [], "needs_restart": False, "verdict": verdict, "local_version": lv, "remote_version": rv})
         changed = _diff_update(files)
         if not changed:
             return web.json_response({"updated": [], "needs_restart": False})

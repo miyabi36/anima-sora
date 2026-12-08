@@ -1,0 +1,9 @@
+user_presets.json
+default_presets.json
+random_artists.txt
+danbooru.csv
+*.enc
+*.pyc
+__pycache__/
+.update_backup/
+.embedded_sha
