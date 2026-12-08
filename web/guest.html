@@ -64,7 +64,12 @@
   </div>
   <div>
     <label for="neg">제외할 것 (UC)</label>
-    <textarea id="neg" rows="3" placeholder="두 글자부터 단부루 태그 추천"></textarea>
+    <textarea id="neg" rows="5" placeholder="두 글자부터 단부루 태그 추천">worst quality, low quality, blurry, jpeg artifacts, unfinished, work-in-progress, construction lines, messy shading,
+bad anatomy, mutated, deformed, disfigured, extra limbs, missing limbs,
+(bad hands, mutated hands, extra digits, fewer digits, fused fingers:1.15), ix fingers, bad face, bad eyes, bad feet, malformed feet, extra toes, missing toes, elongated feet, deformed toes, curled toes, toenails,
+watermark, text, english text, signature, username, patreon username, patreon logo, web address,
+multiple views, letterboxed, thick borders, close up, distorted perspective,
+monochrome, greyscale, sepia, comic, western comics, (anime screenshot:0.65), cgi, overly rendered, high contrast, glossy, shiny skin, shiny clothes, oiled, </textarea>
   </div>
   <button id="gen">생성하기</button>
   <div id="status"></div>
@@ -200,7 +205,8 @@ function saveDraft() {
   try { localStorage.setItem(DRAFT, JSON.stringify({ pos: $("pos").value, neg: $("neg").value })); } catch (_) {}
 }
 for (const id of ["pos", "neg"]) $(id).addEventListener("input", saveDraft);
-try { const d = JSON.parse(localStorage.getItem(DRAFT) || "null"); if (d) { $("pos").value = d.pos || ""; $("neg").value = d.neg || ""; } } catch (_) {}
+// 처음 오면 UC 칸에 기본 네거티브가 들어 있고, 고친 적이 있으면 그 내용을 이어서 보여 준다
+try { const d = JSON.parse(localStorage.getItem(DRAFT) || "null"); if (d) { $("pos").value = d.pos || ""; if (d.neg != null) $("neg").value = d.neg; } } catch (_) {}
 
 loadQuota();
 // ---------------- 예시 블록 (캐릭터·자세·의상·신체·표정·배경) ----------------

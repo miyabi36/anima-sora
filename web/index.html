@@ -658,9 +658,17 @@
         <div class="pb-ra-line" id="pbLoraLine" style="display:none"></div>
         <div class="pb-free-head">
           <span>부정 프롬프트 (UC) · 블록의 UC도 여기에 들어옴</span>
-          <button class="mini-btn" onclick="clearNegative()">지우기</button>
+          <div style="display:flex;gap:5px">
+            <button class="mini-btn" onclick="resetNegative()">기본값</button>
+            <button class="mini-btn" onclick="clearNegative()">지우기</button>
+          </div>
         </div>
-        <textarea id="negativePrompt" data-autocomplete="1" rows="3" oninput="assemblePrompt()">worst quality, low quality, simple background, unfinished, work-in-progress, construction lines, blank, letterboxed, blurry, jpeg artifacts, sepia, mutated, bad hands, watermark, patreon username, web address, patreon logo, weibo username, watermark, adult female, multiple views, (anime screenshot:0.65), monochrome, greyscale, thick borders, messy shading, distorted anatomy, high contrast, comic, western comics \(style\), furry, english text, anatomically incorrect, (saggy breasts:2), close up, (text:2), (massive breasts), </textarea>
+        <textarea id="negativePrompt" data-autocomplete="1" rows="3" oninput="assemblePrompt()">worst quality, low quality, blurry, jpeg artifacts, unfinished, work-in-progress, construction lines, messy shading,
+bad anatomy, mutated, deformed, disfigured, extra limbs, missing limbs,
+(bad hands, mutated hands, extra digits, fewer digits, fused fingers:1.15), ix fingers, bad face, bad eyes, bad feet, malformed feet, extra toes, missing toes, elongated feet, deformed toes, curled toes, toenails,
+watermark, text, english text, signature, username, patreon username, patreon logo, web address,
+multiple views, letterboxed, thick borders, close up, distorted perspective,
+monochrome, greyscale, sepia, comic, western comics, (anime screenshot:0.65), cgi, overly rendered, high contrast, glossy, shiny skin, shiny clothes, oiled, </textarea>
 
         <div class="lint-box ok" id="lintBox">
           <span id="lintText">프롬프트 검사 통과</span>
@@ -1721,6 +1729,12 @@ function saveFreeAsBlock() {
   nameEl.value = "";
   renderWizardSteps(); renderBlocks(); persistPresets();
   toast(`"${label}" 블록을 ${cat.name}에 저장` + (snap.length ? ` (LoRA ${snap.length}개 포함)` : ""));
+}
+const DEFAULT_NEGATIVE = document.getElementById("negativePrompt").defaultValue;
+function resetNegative() {
+  const el = document.getElementById("negativePrompt");
+  if (el.value.trim() && el.value !== DEFAULT_NEGATIVE && !confirm("부정 프롬프트를 기본값으로 바꿀까요?")) return;
+  el.value = DEFAULT_NEGATIVE; saveDraftPrompts(); assemblePrompt();
 }
 function clearNegative() {
   const el = document.getElementById("negativePrompt");
