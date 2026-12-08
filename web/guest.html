@@ -31,6 +31,14 @@
   .grid figure .bar { position:absolute; left:0; top:0; height:3px; background:var(--accent); transition:width .3s; }
   .info { font-size:12px; color:var(--muted); background:var(--surface); border:1px solid var(--border); border-radius:10px; padding:8px 10px; line-height:1.55; }
   .info b { color:var(--text); font-weight:600; }
+  details.params { background:var(--surface); border:1px solid var(--border); border-radius:10px; padding:8px 10px; font-size:13px; }
+  details.params summary { cursor:pointer; color:var(--muted); }
+  .pgrid { display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:8px; }
+  .pgrid label { display:flex; flex-direction:column; gap:3px; font-size:12px; color:var(--muted); }
+  .pgrid input, .pgrid select { font:inherit; font-size:14px; padding:6px 8px; border-radius:8px; border:1px solid var(--border); background:var(--bg); color:var(--text); }
+  .sizes { display:flex; gap:6px; flex-wrap:wrap; margin-top:8px; }
+  .sizes button { font-size:12px; padding:5px 10px; border-radius:999px; border:1px solid var(--border); background:var(--bg); color:var(--text); cursor:pointer; }
+  .sizes button.on { background:#4c82fb; border-color:#4c82fb; color:#fff; }
   .empty { color:var(--muted); font-size:13px; text-align:center; padding:24px 0; }
   .viewer { position:fixed; inset:0; background:rgba(0,0,0,.92); display:none; flex-direction:column; z-index:10; }
   .viewer.on { display:flex; }
@@ -77,6 +85,17 @@ multiple views, letterboxed, thick borders, close up, distorted perspective,
 monochrome, greyscale, sepia, comic, western comics, (anime screenshot:0.65), cgi, overly rendered, high contrast, glossy, shiny skin, shiny clothes, oiled, </textarea>
   </div>
   <div class="info" id="info">설정 불러오는 중…<br>처음 생성할 때는 모델을 불러오느라 1~2분 더 걸릴 수 있어요. 그다음부터는 빨라져요.</div>
+  <details class="params" id="params"><summary>생성 설정 (크기·Seed·Steps·CFG·Sampler)</summary>
+    <div class="sizes" id="sizes"></div>
+    <div class="pgrid">
+      <label>Seed (-1 = 무작위)<input id="pSeed" type="number" value="-1" step="1"></label>
+      <label id="pStepsL">Steps<input id="pSteps" type="number" step="1"></label>
+      <label id="pCfgL">CFG<input id="pCfg" type="number" step="0.1"></label>
+      <label>Sampler<select id="pSampler"></select></label>
+      <label>Scheduler<select id="pSched"></select></label>
+      <label>&nbsp;<button type="button" id="pReset" style="font-size:13px;padding:6px 8px;border-radius:8px;border:1px solid var(--border);background:var(--bg);color:var(--text)">기본값으로</button></label>
+    </div>
+  </details>
   <button id="gen">생성하기</button>
   <div id="status"></div>
   <div class="results-head"><span>내가 만든 그림 (이 기기에만 저장)</span><button class="mini" id="clearAll">전체 지우기</button></div>
@@ -187,9 +206,59 @@ async function loadQuota() {
     if (r.status === 401) { relogin(q.error); return; }
     showQuota(q.left, q.limit);
     const g = q.settings;
-    if (g) $("info").innerHTML = `모델 <b>${escapeHtml(g.model || "-")}</b> · ${g.steps} steps · CFG ${g.cfg} · ${escapeHtml(g.sampler)} · ${escapeHtml(g.scheduler)} · ${g.width}×${g.height}<br>처음 생성할 때는 모델을 불러오느라 1~2분 더 걸릴 수 있어요. 그다음부터는 빨라져요.`;
+    if (g) { GS = g; setupParams(); }
   } catch (_) {}
 }
+// ---- 생성 설정 (서버가 준 한도 안에서만) ----
+let GS = null, P = null;
+const SIZE_NAMES = { portrait: "세로", landscape: "가로", p34: "3:4", square: "정사각" };
+const PKEY = "anima_guest_params_v1";
+function paramDefaults() { return { size: GS.size, seed: -1, steps: GS.steps, cfg: GS.cfg, sampler: GS.sampler, scheduler: GS.scheduler }; }
+function clampParams(p) {
+  const L = GS.limits, d = paramDefaults();
+  if (!L.sizes[p.size]) p.size = d.size;
+  p.steps = Number.isFinite(+p.steps) ? Math.min(L.steps[1], Math.max(L.steps[0], Math.round(+p.steps))) : d.steps;
+  p.cfg = Number.isFinite(+p.cfg) ? Math.min(L.cfg[1], Math.max(L.cfg[0], Math.round(+p.cfg * 10) / 10)) : d.cfg;
+  if (!L.samplers.includes(p.sampler)) p.sampler = d.sampler;
+  if (!L.schedulers.includes(p.scheduler)) p.scheduler = d.scheduler;
+  p.seed = Number.isFinite(+p.seed) && +p.seed >= 0 ? Math.floor(+p.seed) : -1;
+  return p;
+}
+function setupParams() {
+  const L = GS.limits;
+  let saved = null; try { saved = JSON.parse(localStorage.getItem(PKEY) || "null"); } catch (_) {}
+  // 주인이 모델을 바꿨으면(turbo↔일반) 예전 값은 버림
+  P = clampParams(saved && saved.turbo === GS.turbo ? saved : paramDefaults());
+  $("sizes").innerHTML = "";
+  for (const [k, [w, h]] of Object.entries(L.sizes)) {
+    const b = document.createElement("button"); b.type = "button"; b.dataset.k = k;
+    b.textContent = `${SIZE_NAMES[k] || k} ${w}×${h}`;
+    b.onclick = () => { P.size = k; paintParams(); saveParams(); };
+    $("sizes").append(b);
+  }
+  const fill = (sel, arr) => { sel.innerHTML = ""; for (const x of arr) { const o = document.createElement("option"); o.value = o.textContent = x; sel.append(o); } };
+  fill($("pSampler"), L.samplers); fill($("pSched"), L.schedulers);
+  $("pSteps").min = L.steps[0]; $("pSteps").max = L.steps[1];
+  $("pCfg").min = L.cfg[0]; $("pCfg").max = L.cfg[1];
+  $("pStepsL").firstChild.textContent = `Steps (${L.steps[0]}~${L.steps[1]})`;
+  $("pCfgL").firstChild.textContent = `CFG (${L.cfg[0]}~${L.cfg[1]})`;
+  paintParams();
+}
+function paintParams() {
+  for (const b of $("sizes").children) b.classList.toggle("on", b.dataset.k === P.size);
+  $("pSeed").value = P.seed; $("pSteps").value = P.steps; $("pCfg").value = P.cfg;
+  $("pSampler").value = P.sampler; $("pSched").value = P.scheduler;
+  const [w, h] = GS.limits.sizes[P.size];
+  $("info").innerHTML = `모델 <b>${escapeHtml(GS.model || "-")}</b> · ${P.steps} steps · CFG ${P.cfg} · ${escapeHtml(P.sampler)} · ${escapeHtml(P.scheduler)} · ${w}×${h} · Seed ${P.seed < 0 ? "무작위" : P.seed}<br>처음 생성할 때는 모델을 불러오느라 1~2분 더 걸릴 수 있어요. 그다음부터는 빨라져요.`;
+}
+function saveParams() { try { localStorage.setItem(PKEY, JSON.stringify({ ...P, turbo: GS.turbo })); } catch (_) {} }
+function readParams() {
+  if (!GS) return;
+  P = clampParams({ size: P.size, seed: $("pSeed").value === "" ? -1 : $("pSeed").value, steps: $("pSteps").value, cfg: $("pCfg").value, sampler: $("pSampler").value, scheduler: $("pSched").value });
+  paintParams(); saveParams();
+}
+for (const id of ["pSeed", "pSteps", "pCfg", "pSampler", "pSched"]) $(id).addEventListener("change", readParams);
+$("pReset").onclick = () => { if (!GS) return; P = paramDefaults(); paintParams(); saveParams(); };
 function escapeHtml(t) { return String(t).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
 function setStatus(text, err) { const el = $("status"); el.textContent = text || ""; el.classList.toggle("err", !!err); }
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -200,7 +269,7 @@ async function generate() {
   $("gen").disabled = true; setStatus("요청 보내는 중…");
   let job;
   try {
-    const r = await fetch("./mobile_api/guest/generate", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ positive, negative }) });
+    const r = await fetch("./mobile_api/guest/generate", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ positive, negative, ...(P || {}) }) });
     job = await r.json().catch(() => ({}));
     if (r.status === 401) { relogin(job.error); return; }
     if (job.left != null) showQuota(job.left, job.limit);

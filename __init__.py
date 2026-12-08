@@ -2549,7 +2549,9 @@ _GUEST_SETTINGS_FILE = EXT_DIR / "guest_settings.json"
 _GUEST_QUOTA_FILE = EXT_DIR / "guest_quota.json"
 _GUEST_JOBS: dict = {}          # prompt_id -> {"t": 등록 시각, "k": 외부인 키}
 _GUEST_MAX_PENDING = 3          # 외부인 작업이 동시에 이만큼 밀려 있으면 잠시 거절
-_GUEST_SIZES = {"portrait": (768, 1344), "landscape": (1344, 768), "square": (1024, 1024)}
+_GUEST_SIZES = {"portrait": (768, 1344), "landscape": (1344, 768), "p34": (896, 1152), "square": (1024, 1024)}
+_GUEST_SAMPLERS = ["euler", "euler_ancestral", "er_sde", "dpmpp_2m", "dpmpp_2m_sde", "res_multistep"]
+_GUEST_SCHEDULERS = ["simple", "normal", "karras", "sgm_uniform", "beta"]
 _GUEST_QUOTA: dict = {}
 _GUEST_LOCK = threading.Lock()
 _GUEST_SETTINGS: dict = {}
@@ -2777,7 +2779,51 @@ def _guest_gen_settings() -> dict:
     turbo = bool(unet and re.search(r"turbo", unet, re.I))
     w, h = _GUEST_SIZES["portrait"]
     steps, cfg, sampler = (8, 1.0, "euler") if turbo else (28, 5.0, "er_sde")
-    return {"model": unet, "turbo": turbo, "steps": steps, "cfg": cfg, "sampler": sampler, "scheduler": "simple", "width": w, "height": h}
+    samplers, schedulers = _get_ksampler_choices()
+    lim = {
+        "sizes": {k: list(v) for k, v in _GUEST_SIZES.items()},
+        "steps": [4, 12] if turbo else [12, 40],
+        "cfg": [1.0, 2.0] if turbo else [3.0, 7.0],
+        "samplers": [x for x in _GUEST_SAMPLERS if x in samplers] or [sampler],
+        "schedulers": [x for x in _GUEST_SCHEDULERS if x in schedulers] or ["simple"],
+    }
+    return {"model": unet, "turbo": turbo, "steps": steps, "cfg": cfg, "sampler": sampler, "scheduler": "simple",
+            "size": "portrait", "width": w, "height": h, "limits": lim}
+
+
+def _guest_apply_params(g: dict, body: dict) -> tuple[dict, str]:
+    """외부인이 고른 값을 서버 한도 안에서만 받아들임. 어긋나면 (g, 오류문구)"""
+    lim = g["limits"]
+    out = dict(g)
+    size = str(body.get("size") or "portrait")
+    if size not in _GUEST_SIZES:
+        return g, "크기는 정해진 4가지 중에서만 고를 수 있어요"
+    out["size"] = size
+    out["width"], out["height"] = _GUEST_SIZES[size]
+    try:
+        if body.get("steps") not in (None, ""):
+            st = int(body["steps"])
+            if not lim["steps"][0] <= st <= lim["steps"][1]:
+                return g, f"Steps 는 {lim['steps'][0]}~{lim['steps'][1]} 사이로 넣어 주세요"
+            out["steps"] = st
+        if body.get("cfg") not in (None, ""):
+            cf = round(float(body["cfg"]), 2)
+            if not lim["cfg"][0] <= cf <= lim["cfg"][1]:
+                return g, f"CFG 는 {lim['cfg'][0]:g}~{lim['cfg'][1]:g} 사이로 넣어 주세요"
+            out["cfg"] = cf
+    except (TypeError, ValueError):
+        return g, "Steps·CFG 는 숫자로 넣어 주세요"
+    sm = str(body.get("sampler") or out["sampler"])
+    sc = str(body.get("scheduler") or out["scheduler"])
+    if sm not in lim["samplers"] or sc not in lim["schedulers"]:
+        return g, "목록에 있는 Sampler·Scheduler 만 쓸 수 있어요"
+    out["sampler"], out["scheduler"] = sm, sc
+    try:
+        sd = int(body.get("seed", -1))
+    except (TypeError, ValueError):
+        return g, "Seed 는 숫자로 넣어 주세요 (-1 은 무작위)"
+    out["seed"] = sd if 0 <= sd < 2**48 else -1
+    return out, ""
 
 
 # ---------- 주인용 관리 API (설정 탭) ----------
@@ -2907,7 +2953,9 @@ async def guest_generate(request: web.Request) -> web.Response:
         body = await request.json()
     except Exception:
         body = {}
-    g = _guest_gen_settings()
+    g, perr = _guest_apply_params(_guest_gen_settings(), body)
+    if perr:
+        return web.json_response({"error": perr}, status=400)
     unet = g["model"]
     clip = _guest_pick("text_encoders", r"qwen") or _guest_pick("text_encoders", r".")
     vae = _guest_pick("vae", r"qwen_image") or _guest_pick("vae", r".")
@@ -2925,8 +2973,8 @@ async def guest_generate(request: web.Request) -> web.Response:
     if _guest_pending_count() >= _GUEST_MAX_PENDING:
         return web.json_response({"error": "지금 사용하는 사람이 많아요. 잠시 뒤에 다시 눌러 주세요"}, status=429)
     w, h = g["width"], g["height"]
-    seed = random.randint(0, 2**48)
-    steps, cfg, sampler = g["steps"], g["cfg"], g["sampler"]
+    seed = g["seed"] if g["seed"] >= 0 else random.randint(0, 2**48 - 1)
+    steps, cfg, sampler, scheduler = g["steps"], g["cfg"], g["sampler"], g["scheduler"]
     wf = {
         "1": {"class_type": "UNETLoader", "inputs": {"unet_name": unet, "weight_dtype": "default"}},
         "2": {"class_type": "CLIPLoader", "inputs": {"clip_name": clip, "type": "stable_diffusion", "device": "default"}},
@@ -2935,7 +2983,7 @@ async def guest_generate(request: web.Request) -> web.Response:
         "11": {"class_type": "CLIPTextEncode", "inputs": {"clip": ["2", 0], "text": neg}},
         "12": {"class_type": "EmptyLatentImage", "inputs": {"width": w, "height": h, "batch_size": 1}},
         "29": {"class_type": "KSampler", "inputs": {"model": ["1", 0], "positive": ["10", 0], "negative": ["11", 0], "latent_image": ["12", 0],
-                                                     "seed": seed, "steps": steps, "cfg": cfg, "sampler_name": sampler, "scheduler": "simple", "denoise": 1.0}},
+                                                     "seed": seed, "steps": steps, "cfg": cfg, "sampler_name": sampler, "scheduler": scheduler, "denoise": 1.0}},
         "14": {"class_type": "VAEDecode", "inputs": {"samples": ["29", 0], "vae": ["3", 0]}},
         "90": {"class_type": "PreviewImage", "inputs": {"images": ["14", 0]}},
     }
@@ -2951,7 +2999,8 @@ async def guest_generate(request: web.Request) -> web.Response:
         return web.json_response({"error": "생성 요청이 거절되었습니다"}, status=500)
     _GUEST_JOBS[pid] = {"t": time.time(), "k": gkey}
     used = _guest_quota_add(gkey, 1)
-    return web.json_response({"id": pid, "seed": seed, "width": w, "height": h, "left": max(0, lim - used), "limit": lim})
+    return web.json_response({"id": pid, "seed": seed, "width": w, "height": h, "steps": steps, "cfg": cfg,
+                              "sampler": sampler, "scheduler": scheduler, "left": max(0, lim - used), "limit": lim})
 
 
 @routes.get("/mobile_api/guest/preview/{pid}")
