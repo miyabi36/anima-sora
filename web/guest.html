@@ -33,9 +33,9 @@
   .info b { color:var(--text); font-weight:600; }
   details.params { background:var(--surface); border:1px solid var(--border); border-radius:10px; padding:8px 10px; font-size:13px; }
   details.params summary { cursor:pointer; color:var(--muted); }
-  .pgrid { display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:8px; }
-  .pgrid label { display:flex; flex-direction:column; gap:3px; font-size:12px; color:var(--muted); }
-  .pgrid input, .pgrid select { font:inherit; font-size:14px; padding:6px 8px; border-radius:8px; border:1px solid var(--border); background:var(--bg); color:var(--text); }
+  .pgrid { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:8px; margin-top:8px; }
+  .pgrid label { display:flex; flex-direction:column; gap:3px; font-size:12px; color:var(--muted); min-width:0; }
+  .pgrid input, .pgrid select, .pgrid button { box-sizing:border-box; width:100%; min-width:0; font:inherit; font-size:14px; padding:6px 8px; border-radius:8px; border:1px solid var(--border); background:var(--bg); color:var(--text); }
   .sizes { display:flex; gap:6px; flex-wrap:wrap; margin-top:8px; }
   .sizes button { font-size:12px; padding:5px 10px; border-radius:999px; border:1px solid var(--border); background:var(--bg); color:var(--text); cursor:pointer; }
   .sizes button.on { background:#4c82fb; border-color:#4c82fb; color:#fff; }
