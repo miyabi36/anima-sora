@@ -621,7 +621,7 @@
     </div>
     <div class="header-actions">
       <span id="statusText" style="font-size:12px;color:var(--muted);white-space:nowrap">연결 중</span>
-      <button class="pill-btn" onclick="toggleTheme()" id="btnTheme">화이트</button>
+      <button class="pill-btn" onclick="openAitagModal()" id="btnAitag">AI TAG</button>
       <button class="pill-btn" id="btnRefMode" onclick="openRefModal()">레퍼런스</button>
       <button class="pill-btn" onclick="openSavedSetsModal()">프리셋</button>
     </div>
@@ -958,6 +958,27 @@
       </div>
 
       <div class="card">
+        <div class="card-title">화면 테마</div>
+        <button class="mini-btn" style="width:100%;padding:10px" onclick="toggleTheme()" id="btnTheme">화이트</button>
+      </div>
+
+      <div class="card">
+        <div class="card-title">Spectrum 가속 (Anima)</div>
+        <div id="spectrumStatus" style="font-size:12px;color:var(--muted);margin-bottom:8px;white-space:pre-wrap">KSampler 대신 Spectrum KSampler를 써서 추론을 약 2배 빠르게 하고 퀄리티 태그 반영을 높입니다.</div>
+        <label class="chk" style="display:flex;gap:8px;align-items:center;font-size:13px;margin-bottom:8px"><input type="checkbox" id="optSpectrum" onchange="spectrumSave()" /> 생성에 Spectrum KSampler 사용</label>
+        <div class="row-2" style="margin-bottom:6px">
+          <select id="selModProfile" onchange="spectrumSave()">
+            <option value="step_i8_skip27">step_i8_skip27 (기본)</option>
+            <option value="step_i14">step_i14 (손가락 안정)</option>
+            <option value="uniform_w3">uniform_w3</option>
+            <option value="off">off (태그 가이드 끔)</option>
+          </select>
+          <button class="mini-btn accent" id="btnSpectrumInstall" style="padding:10px" onclick="spectrumInstall()">설치 후 재시작</button>
+        </div>
+        <div style="font-size:11px;color:var(--muted)">권장: sampler er_sde / scheduler simple. Turbo 모델에서는 자동으로 일반 KSampler를 씁니다.</div>
+      </div>
+
+      <div class="card">
         <div class="card-title">앱 업데이트 (GitHub)</div>
         <div id="updStatus" style="font-size:12px;color:var(--muted);margin-bottom:8px;white-space:pre-wrap">코드만 교체합니다. 내 프리셋과 드라이브 백업은 그대로 유지됩니다.</div>
         <div class="row-2">
@@ -1235,6 +1256,20 @@
 </div>
 
 <!-- Reference Mode Modal (그림 1장 외형 추출 + 닮음 유지) -->
+<!-- AI TAG Prompt Art Gallery (aitag.win) -->
+<div class="modal-bg" id="aitagModal" onclick="if(event.target===this) closeAitagModal()">
+  <div class="modal" style="max-width:980px;height:90dvh;display:flex;flex-direction:column;padding:10px">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px">
+      <span class="card-title" style="margin:0">AI TAG Prompt Art Gallery</span>
+      <span style="display:flex;gap:6px">
+        <a class="mini-btn" href="https://aitag.win/" target="_blank" rel="noopener" style="text-decoration:none">새 탭</a>
+        <button class="mini-btn" onclick="closeAitagModal()">닫기</button>
+      </span>
+    </div>
+    <iframe id="aitagFrame" title="AI TAG" referrerpolicy="no-referrer" allow="clipboard-write" style="flex:1;width:100%;border:1px solid var(--border);border-radius:var(--r-md);background:#fff"></iframe>
+  </div>
+</div>
+
 <div class="modal-bg" id="refModal" onclick="if(event.target===this) closeRefModal()">
   <div class="modal">
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
@@ -1289,7 +1324,7 @@ const state = {
   expandedBlocks: new Set(),
   activeCatId: null,
   models: { unets: [], clips: [], vaes: [], loras: [] },
-  capabilities: { dp_random: false, rtx_upscale: false, rtx_is_v3_combo: true, color_match: false, save_webp: false },
+  capabilities: { dp_random: false, rtx_upscale: false, rtx_is_v3_combo: true, color_match: false, save_webp: false, spectrum: false, spectrum_default: false },
   loras: [],
   queuePending: 0,
   busy: false,
@@ -1827,6 +1862,23 @@ function turboSettingsWarn() {
   toast("Turbo 권장 범위 밖: " + bad.join(", "));
 }
 
+// 특정 LoRA를 불러오면 그 LoRA에 필요한 태그를 프롬프트에 자동으로 추가한다 (이미 있는 태그는 건너뜀)
+const LORA_TRIGGERS = {
+  "sparklinwatranima.safetensors": ["@5p4rkl", "no pupils", "colored eyelashes"],
+};
+function addLoraTriggers(positive) {
+  const want = [];
+  for (const slot of state.loras || []) {
+    if (!slot || !slot.name || !(Number(slot.strength) !== 0)) continue;
+    const base = String(slot.name).split(/[\\/]/).pop().toLowerCase();
+    for (const t of LORA_TRIGGERS[base] || []) if (!want.includes(t)) want.push(t);
+  }
+  if (!want.length) return positive;
+  const have = new Set(splitTopLevelTags(positive).map(tagKey));
+  const add = want.filter(t => !have.has(tagKey(t)));
+  return add.length ? [positive, ...add].filter(Boolean).join(", ") : positive;
+}
+
 function assemblePrompt() {
   const posParts = [];
   let activeCount = 0, ucCount = 0;
@@ -1847,6 +1899,7 @@ function assemblePrompt() {
   }
   let positive = convertArtistSyntax(posParts.join(", "));
   if (document.getElementById("optNaiConvert").checked) positive = convertNaiSyntax(positive);
+  positive = addLoraTriggers(positive);
   let turboRemoved = 0;
   if (turboStripOn()) { const r = stripQualityTags(positive); positive = r.text; turboRemoved = r.removed; }
   updateTurboNote(turboRemoved);
@@ -2504,10 +2557,7 @@ function buildWorkflowPrompt(seed, posOverride = null, negOverride = null, i2iCo
     wf["12"] = { class_type: "EmptyLatentImage", inputs: { width, height, batch_size: 1 } };
   }
 
-  wf["29"] = {
-    class_type: "KSampler",
-    inputs: { model: modelRef, positive: ["10", 0], negative: ["11", 0], latent_image: latentRef, seed, steps, cfg, sampler_name: sampler, scheduler, denoise },
-  };
+  wf["29"] = samplerNode({ model: modelRef, positive: ["10", 0], negative: ["11", 0], latent_image: latentRef, seed, steps, cfg, sampler_name: sampler, scheduler, denoise }, ["2", 0]);
   wf["14"] = { class_type: "VAEDecode", inputs: { samples: ["29", 0], vae: ["3", 0] } };
 
   let finalRef = ["14", 0];
@@ -3840,7 +3890,7 @@ function buildFixWorkflow(seed, f) {
     "108": { class_type: "GrowMask", inputs: { mask: ["107", 0], expand: Math.round(10 * sc), tapered_corners: true } },
     "109": { class_type: "VAEEncode", inputs: { pixels: ["104", 0], vae: ["3", 0] } },
     "110": { class_type: "SetLatentNoiseMask", inputs: { samples: ["109", 0], mask: ["108", 0] } },
-    "111": { class_type: "KSampler", inputs: { model: modelRef, positive: ["10", 0], negative: ["11", 0], latent_image: ["110", 0], seed, steps, cfg, sampler_name: sampler, scheduler, denoise: f.denoise } },
+    "111": samplerNode({ model: modelRef, positive: ["10", 0], negative: ["11", 0], latent_image: ["110", 0], seed, steps, cfg, sampler_name: sampler, scheduler, denoise: f.denoise }, ["2", 0]),
     "112": { class_type: "VAEDecode", inputs: { samples: ["111", 0], vae: ["3", 0] } },
     "113": { class_type: "ImageScale", inputs: { image: ["112", 0], upscale_method: "bicubic", width: f.w, height: f.h, crop: "disabled" } },
     "114": { class_type: "GrowMask", inputs: { mask: ["103", 0], expand: 8, tapered_corners: true } },
@@ -4845,6 +4895,112 @@ async function refreshPresetSync() {
   } catch (_) {}
 }
 setInterval(refreshPresetSync, 15000); setTimeout(refreshPresetSync, 2500);
+
+// ---------------- AI TAG 갤러리 ----------------
+function openAitagModal() {
+  const f = document.getElementById("aitagFrame");
+  if (!f.getAttribute("src")) f.setAttribute("src", "https://aitag.win/");
+  document.getElementById("aitagModal").classList.add("show");
+}
+function closeAitagModal() { document.getElementById("aitagModal").classList.remove("show"); }
+
+// ---------------- 뒤로가기: 앱을 나가지 않고 이전 화면/창으로 ----------------
+const navStack = [];            // {kind:"modal", id} | {kind:"tab", prev}
+let navSilent = 0, navRestoring = false, navCurrentTab = "blocks";
+try { history.replaceState({ sora: 0 }, ""); } catch (_) {}
+function navPush(entry) {
+  navStack.push(entry);
+  try { history.pushState({ sora: navStack.length }, ""); } catch (_) {}
+}
+(function setupBackNav() {
+  const obs = new MutationObserver(muts => {
+    for (const m of muts) {
+      const el = m.target; if (!el.classList || !el.classList.contains("modal-bg")) continue;
+      const open = el.classList.contains("show"), was = (m.oldValue || "").split(/\s+/).includes("show");
+      if (open && !was) navPush({ kind: "modal", id: el.id });
+      else if (!open && was) {
+        const top = navStack[navStack.length - 1];
+        if (top && top.kind === "modal" && top.id === el.id) { navStack.pop(); navSilent++; try { history.back(); } catch (_) { navSilent--; } }
+      }
+    }
+  });
+  document.querySelectorAll(".modal-bg").forEach(el => obs.observe(el, { attributes: true, attributeFilter: ["class"], attributeOldValue: true }));
+  window.addEventListener("popstate", () => {
+    if (navSilent > 0) { navSilent--; return; }
+    const e = navStack.pop();
+    if (!e) return;
+    if (e.kind === "modal") document.getElementById(e.id)?.classList.remove("show");
+    else if (e.kind === "tab") { navRestoring = true; try { switchTab(e.prev); } finally { navRestoring = false; } }
+  });
+  const orig = window.switchTab;
+  window.switchTab = function (name, btn) {
+    if (!navRestoring && name !== navCurrentTab && !(isIpadLayout() && (name === "result" || name === "gallery"))) {
+      navPush({ kind: "tab", prev: navCurrentTab });
+    }
+    if (!(isIpadLayout() && (name === "result" || name === "gallery"))) navCurrentTab = name;
+    return orig(name, navRestoring ? null : btn);
+  };
+})();
+
+// ---------------- Spectrum KSampler ----------------
+function spectrumActive() {
+  const el = document.getElementById("optSpectrum");
+  return !!(el && el.checked && state.capabilities.spectrum && !isTurbo());
+}
+function spectrumSave() {
+  try {
+    localStorage.setItem("anima_spectrum_on", document.getElementById("optSpectrum").checked ? "1" : "0");
+    localStorage.setItem("anima_spectrum_profile", document.getElementById("selModProfile").value);
+  } catch (_) {}
+}
+function spectrumLoadPrefs() {
+  try {
+    const sv = localStorage.getItem("anima_spectrum_on");
+    document.getElementById("optSpectrum").checked = sv === null ? !!state.capabilities.spectrum_default : sv === "1";
+    const p = localStorage.getItem("anima_spectrum_profile"); if (p) document.getElementById("selModProfile").value = p;
+  } catch (_) {}
+}
+async function spectrumRefresh() {
+  const st = document.getElementById("spectrumStatus"), btn = document.getElementById("btnSpectrumInstall");
+  if (!st) return;
+  try {
+    const d = await (await fetch(apiUrl("/mobile_api/spectrum/status"))).json();
+    if (d.loaded) { st.textContent = "설치됨 · 사용 가능"; btn.style.display = "none"; }
+    else if (d.installed) { st.textContent = "폴더는 있지만 아직 로드되지 않았습니다. 재시작이 필요합니다"; btn.textContent = "재시작"; btn.style.display = ""; }
+    else { st.textContent = "설치되지 않음 (GitHub에서 받아 설치합니다)"; btn.textContent = "설치 후 재시작"; btn.style.display = ""; }
+  } catch (_) {}
+}
+async function spectrumInstall() {
+  const st = document.getElementById("spectrumStatus"), btn = document.getElementById("btnSpectrumInstall");
+  btn.disabled = true; st.textContent = "설치 중...";
+  try {
+    const r = await fetch(apiUrl("/mobile_api/spectrum/install"), { method: "POST" }); const d = await r.json();
+    if (d.error) { st.textContent = "설치 실패: " + d.error; return; }
+    document.getElementById("optSpectrum").checked = true; spectrumSave();
+    st.textContent = "설치 완료. ComfyUI를 재시작합니다";
+    await fetch(apiUrl("/mobile_api/restart"), { method: "POST" });
+    waitForRestartAndReload();
+  } catch (e) { st.textContent = "설치 실패: " + e.message; }
+  finally { btn.disabled = false; }
+}
+function samplerNode(inputs, clipRef) {
+  if (!spectrumActive() || (inputs.denoise !== undefined && inputs.denoise < 1)) return { class_type: "KSampler", inputs };
+  return {
+    class_type: "SpectrumKSampler",
+    inputs: {
+      ...inputs,
+      clip: clipRef,
+      quality_tags: "absurdres, highres, masterpiece, best quality",
+      quality_neg: "",
+      mod_w_profile: document.getElementById("selModProfile").value || "step_i8_skip27",
+      refresh_ratio: 0,
+      adaptive_smc_alpha: 0.2,
+      xattn_boost: 1.0,
+      fsg: false,
+    },
+  };
+}
+setTimeout(() => { spectrumLoadPrefs(); spectrumRefresh(); }, 1200);
 
 async function restartComfyOnly() {
   if (!confirm("ComfyUI를 재시작할까요?")) return;

@@ -2030,6 +2030,8 @@ async def get_bootstrap(request: web.Request) -> web.Response:
             "color_match": "ColorMatch" in nodes.NODE_CLASS_MAPPINGS,
             "save_webp": "SaveAnimatedWEBP" in nodes.NODE_CLASS_MAPPINGS,
             "anima_save": "AnimaSaveImage" in nodes.NODE_CLASS_MAPPINGS,
+            "spectrum": "SpectrumKSampler" in nodes.NODE_CLASS_MAPPINGS,
+            "spectrum_default": (EXT_DIR.parent / ".anima_spectrum_default").exists(),
             "tag_count": len(db),
             "tag_source": _TAG_DB_SOURCE,
             "gdrive_outputs": bool(os.environ.get("ANIMA_GDRIVE_OUTPUTS", "").strip()),
@@ -2123,6 +2125,84 @@ def _diff_update(files: dict[str, bytes]) -> list[str]:
         if not same:
             changed.append(rel)
     return changed
+
+
+# ----------------------------------------------------- Spectrum KSampler ----
+SPECTRUM_REPO = os.environ.get("ANIMA_SPECTRUM_REPO", "sorryhyun/ComfyUI-Spectrum-KSampler")
+SPECTRUM_DIRNAME = "ComfyUI-Spectrum-KSampler"
+_SPECTRUM_JOB: dict = {"state": "idle", "msg": ""}
+
+
+def _spectrum_existing_dir() -> Path | None:
+    """매니저/수동으로 이미 설치된 동일 노드 폴더(이름 변형 포함)를 찾는다."""
+    cn = EXT_DIR.parent
+    try:
+        for d in cn.iterdir():
+            n = d.name.lower().replace("_", "-")
+            if d.is_dir() and "spectrum" in n and "ksampler" in n.replace("-", ""):
+                return d
+    except Exception:
+        pass
+    return None
+
+
+def _spectrum_install_worker() -> None:
+    import shutil
+    import tempfile
+    _SPECTRUM_JOB.update(state="running", msg="다운로드 중...")
+    try:
+        if _spectrum_existing_dir() is not None:
+            _SPECTRUM_JOB.update(state="done", msg="이미 설치되어 있습니다")
+            return
+        url = os.environ.get("ANIMA_SPECTRUM_URL", "").strip() or f"https://codeload.github.com/{SPECTRUM_REPO}/zip/refs/heads/main"
+        req = urllib.request.Request(url, headers={"User-Agent": "AnimaSora-Installer"})
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            data = resp.read()
+        tmp = Path(tempfile.mkdtemp(prefix="spectrum_"))
+        try:
+            with zipfile.ZipFile(io.BytesIO(data)) as zf:
+                for n in zf.namelist():
+                    parts = n.split("/")[1:]  # 최상위 폴더 제거
+                    if not parts or not parts[-1] or any(p in ("", ".", "..") for p in parts):
+                        continue
+                    if parts[0] in (".git", ".github"):
+                        continue
+                    dest = tmp.joinpath(*parts)
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    dest.write_bytes(zf.read(n))
+            if not (tmp / "__init__.py").exists() or not (tmp / "nodes.py").exists():
+                raise RuntimeError("레포 구조가 올바르지 않습니다 (__init__.py/nodes.py 없음)")
+            target = EXT_DIR.parent / SPECTRUM_DIRNAME
+            if target.exists():
+                shutil.rmtree(target, ignore_errors=True)
+            shutil.move(str(tmp), str(target))
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+        _SPECTRUM_JOB.update(state="done", msg="설치 완료")
+    except Exception as exc:
+        _SPECTRUM_JOB.update(state="error", msg=f"{type(exc).__name__}: {exc}"[:300])
+
+
+@routes.get("/mobile_api/spectrum/status")
+async def spectrum_status(request: web.Request) -> web.Response:
+    d = _spectrum_existing_dir()
+    return web.json_response({
+        "installed": d is not None,
+        "loaded": "SpectrumKSampler" in nodes.NODE_CLASS_MAPPINGS,
+        "dir": d.name if d else "",
+        "job": dict(_SPECTRUM_JOB),
+        "repo": SPECTRUM_REPO,
+    })
+
+
+@routes.post("/mobile_api/spectrum/install")
+async def spectrum_install(request: web.Request) -> web.Response:
+    if _SPECTRUM_JOB.get("state") == "running":
+        return web.json_response({"error": "이미 진행 중입니다"}, status=409)
+    await asyncio.to_thread(_spectrum_install_worker)
+    if _SPECTRUM_JOB["state"] == "error":
+        return web.json_response({"error": _SPECTRUM_JOB["msg"]}, status=502)
+    return web.json_response({"ok": True, "msg": _SPECTRUM_JOB["msg"], "needs_restart": "SpectrumKSampler" not in nodes.NODE_CLASS_MAPPINGS})
 
 
 @routes.get("/mobile_api/update/check")
