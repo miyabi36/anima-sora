@@ -2533,21 +2533,83 @@ async def update_rollback(request: web.Request) -> web.Response:
 
 
 # ============================================================================
-# 외부인(guest) 전용: /guest 화면 + 생성 API 3개
-#  - 모델은 이름에 turbo 가 들어간 diffusion 모델로 고정 (8 steps · CFG 1 · euler · simple)
-#  - 결과는 output 폴더가 아니라 ComfyUI temp 폴더에 PreviewImage 로만 저장 → 드라이브 백업 대상 아님
-#  - 결과를 한 번 내려주면 temp 파일은 바로 지움. 이미지는 외부인 브라우저(IndexedDB)에만 남음
-#  - 외부인이 다른 사람 결과를 못 보도록, 여기서 발급한 prompt_id 만 조회 가능
-#  - 외부인 접근 제한(이 3개 경로만 허용)은 앞단 Worker 가 한다
+# 외부인(guest) 공유
+#  - 설정(켜기/끄기 · 비밀번호 · 모델 · 하루 한도)은 guest_settings.json 에 저장, 주인 설정 탭에서 바꿈
+#  - 로그인: Worker 가 외부인 비밀번호를 /mobile_api/guest/login 으로 물어보고 토큰을 받아 쿠키로 들고 있음
+#    외부인 API 는 X-Guest-Token 헤더가 지금 토큰과 같아야만 동작 (비밀번호를 바꾸거나 끄면 바로 막힘)
+#  - 결과는 output 이 아니라 temp 폴더에 PreviewImage 로만 저장 → 드라이브 백업 안 됨, 내려주면 바로 지움
+#  - 하루 한도는 Worker 가 넘긴 X-Guest-Id(IP 해시)별로 한국 시간 기준으로 셈
+#  - 외부인 접근 경로 제한(login·generate·result·quota·guest 화면만)은 앞단 Worker 가 한다
 # ============================================================================
-_GUEST_JOBS: dict = {}          # prompt_id -> 등록 시각
+import hashlib as _hashlib
+import hmac as _hmac
+import secrets as _secrets
+
+_GUEST_SETTINGS_FILE = EXT_DIR / "guest_settings.json"
+_GUEST_QUOTA_FILE = EXT_DIR / "guest_quota.json"
+_GUEST_JOBS: dict = {}          # prompt_id -> {"t": 등록 시각, "k": 외부인 키}
 _GUEST_MAX_PENDING = 3          # 외부인 작업이 동시에 이만큼 밀려 있으면 잠시 거절
 _GUEST_SIZES = {"portrait": (768, 1344), "landscape": (1344, 768), "square": (1024, 1024)}
-_GUEST_DAILY_LIMIT = 50         # 외부인 1명(Worker 가 넘긴 X-Guest-Id)당 하루(한국 시간) 생성 한도
-_GUEST_QUOTA_FILE = EXT_DIR / "guest_quota.json"   # 재시작해도 오늘 쓴 장수 유지 (레포에는 없음)
 _GUEST_QUOTA: dict = {}
-_GUEST_QUOTA_LOCK = threading.Lock()
+_GUEST_LOCK = threading.Lock()
+_GUEST_SETTINGS: dict = {}
 _GUEST_QUALITY_RE = re.compile(r"^(masterpiece|best quality|amazing quality|good quality|high quality|very aesthetic|aesthetic|highly detailed|ultra detailed|absurdres|highres|score_\d+(_up)?)$", re.I)
+
+
+def _guest_new_password() -> str:
+    alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789"
+    return "".join(_secrets.choice(alphabet) for _ in range(16))
+
+
+def _guest_settings() -> dict:
+    global _GUEST_SETTINGS
+    if not _GUEST_SETTINGS:
+        data = {}
+        try:
+            data = json.loads(_GUEST_SETTINGS_FILE.read_text(encoding="utf-8"))
+        except Exception:
+            pass
+        data.setdefault("enabled", False)
+        data.setdefault("password", _guest_new_password())
+        data.setdefault("model", "")          # 비어 있으면 이름에 turbo 가 들어간 모델
+        data.setdefault("limit", 50)
+        data.setdefault("secret", _secrets.token_hex(32))
+        _GUEST_SETTINGS = data
+        _guest_settings_save()
+    return _GUEST_SETTINGS
+
+
+def _guest_settings_save() -> None:
+    try:
+        tmp = _GUEST_SETTINGS_FILE.with_suffix(".part")
+        tmp.write_text(json.dumps(_GUEST_SETTINGS, ensure_ascii=False), encoding="utf-8")
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, _GUEST_SETTINGS_FILE)
+    except Exception:
+        pass
+
+
+def _guest_token() -> str:
+    s = _guest_settings()
+    return _hmac.new(s["secret"].encode(), ("guest:" + s["password"]).encode(), _hashlib.sha256).hexdigest()
+
+
+def _guest_authorized(request: web.Request) -> bool:
+    s = _guest_settings()
+    tok = request.headers.get("X-Guest-Token", "")
+    return bool(s.get("enabled")) and bool(tok) and _hmac.compare_digest(tok, _guest_token())
+
+
+def _guest_denied() -> web.Response:
+    msg = "외부인 공유가 꺼져 있어요" if not _guest_settings().get("enabled") else "다시 로그인해 주세요"
+    return web.json_response({"error": msg, "relogin": True}, status=401)
+
+
+def _guest_models() -> list:
+    try:
+        return list(folder_paths.get_filename_list("diffusion_models"))
+    except Exception:
+        return []
 
 
 def _guest_pick(kind: str, pattern: str) -> str | None:
@@ -2558,6 +2620,13 @@ def _guest_pick(kind: str, pattern: str) -> str | None:
     rx = re.compile(pattern, re.I)
     hits = [n for n in names if rx.search(n)]
     return sorted(hits)[-1] if hits else None
+
+
+def _guest_model() -> str | None:
+    want = _guest_settings().get("model") or ""
+    if want and want in _guest_models():
+        return want
+    return _guest_pick("diffusion_models", r"turbo") or (sorted(_guest_models()) or [None])[-1]
 
 
 def _guest_clean_prompt(text: str, strip_quality: bool) -> str:
@@ -2577,6 +2646,13 @@ def _guest_key(request: web.Request) -> str:
     return gid or ("ip:" + str(request.remote or "unknown"))
 
 
+def _guest_limit() -> int:
+    try:
+        return max(1, min(1000, int(_guest_settings().get("limit") or 50)))
+    except Exception:
+        return 50
+
+
 def _guest_quota_load() -> dict:
     global _GUEST_QUOTA
     today = _guest_today()
@@ -2591,12 +2667,12 @@ def _guest_quota_load() -> dict:
 
 
 def _guest_quota_used(key: str) -> int:
-    with _GUEST_QUOTA_LOCK:
+    with _GUEST_LOCK:
         return int(_guest_quota_load()["used"].get(key, 0))
 
 
 def _guest_quota_add(key: str, n: int) -> int:
-    with _GUEST_QUOTA_LOCK:
+    with _GUEST_LOCK:
         q = _guest_quota_load()
         q["used"][key] = max(0, int(q["used"].get(key, 0)) + n)
         try:
@@ -2606,12 +2682,6 @@ def _guest_quota_add(key: str, n: int) -> int:
         except Exception:
             pass
         return q["used"][key]
-
-
-@routes.get("/mobile_api/guest/quota")
-async def guest_quota(request: web.Request) -> web.Response:
-    used = _guest_quota_used(_guest_key(request))
-    return web.json_response({"used": used, "limit": _GUEST_DAILY_LIMIT, "left": max(0, _GUEST_DAILY_LIMIT - used)})
 
 
 def _guest_prune() -> None:
@@ -2630,6 +2700,50 @@ def _guest_pending_count() -> int:
     return sum(1 for pid in _GUEST_JOBS if pid in ids)
 
 
+# ---------- 주인용 관리 API (설정 탭) ----------
+@routes.get("/mobile_api/guest/admin")
+async def guest_admin_get(request: web.Request) -> web.Response:
+    s = _guest_settings()
+    with _GUEST_LOCK:
+        q = _guest_quota_load()
+        used = dict(q["used"])
+    return web.json_response({
+        "enabled": bool(s.get("enabled")), "password": s["password"], "model": s.get("model") or "",
+        "model_effective": _guest_model(), "models": _guest_models(), "limit": _guest_limit(),
+        "today": {"guests": len([v for v in used.values() if v > 0]), "images": sum(used.values())},
+    })
+
+
+@routes.post("/mobile_api/guest/admin")
+async def guest_admin_set(request: web.Request) -> web.Response:
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    s = _guest_settings()
+    if "enabled" in body:
+        s["enabled"] = bool(body["enabled"])
+    if "model" in body:
+        m = str(body["model"] or "")
+        if m and m not in _guest_models():
+            return web.json_response({"error": "설치되지 않은 모델입니다"}, status=400)
+        s["model"] = m
+    if "limit" in body:
+        try:
+            s["limit"] = max(1, min(1000, int(body["limit"])))
+        except Exception:
+            return web.json_response({"error": "한도는 1~1000 사이 숫자로 넣어 주세요"}, status=400)
+    if body.get("reroll"):
+        s["password"] = _guest_new_password()   # 토큰도 바뀌므로 들어와 있던 외부인은 바로 로그아웃
+    if body.get("reset_today"):
+        with _GUEST_LOCK:
+            _guest_quota_load()["used"].clear()
+        _guest_quota_add("_", 0)
+    _guest_settings_save()
+    return await guest_admin_get(request)
+
+
+# ---------- 외부인용 ----------
 @routes.get("/guest")
 async def serve_guest(request: web.Request) -> web.StreamResponse:
     f = WEB_DIR / "guest.html"
@@ -2638,31 +2752,61 @@ async def serve_guest(request: web.Request) -> web.StreamResponse:
     return web.FileResponse(f, headers={"Cache-Control": "no-cache"})
 
 
+@routes.post("/mobile_api/guest/login")
+async def guest_login(request: web.Request) -> web.Response:
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    s = _guest_settings()
+    if not s.get("enabled"):
+        return web.json_response({"ok": False, "error": "외부인 공유가 꺼져 있어요"}, status=403)
+    pw = str(body.get("password") or "")
+    if not pw or not _hmac.compare_digest(pw, s["password"]):
+        await asyncio.sleep(1)
+        return web.json_response({"ok": False, "error": "비밀번호가 틀렸어요"}, status=403)
+    return web.json_response({"ok": True, "token": _guest_token()})
+
+
+@routes.get("/mobile_api/guest/quota")
+async def guest_quota(request: web.Request) -> web.Response:
+    if not _guest_authorized(request):
+        return _guest_denied()
+    used = _guest_quota_used(_guest_key(request))
+    lim = _guest_limit()
+    return web.json_response({"used": used, "limit": lim, "left": max(0, lim - used)})
+
+
 @routes.post("/mobile_api/guest/generate")
 async def guest_generate(request: web.Request) -> web.Response:
     import aiohttp
     import random
+    if not _guest_authorized(request):
+        return _guest_denied()
     _guest_prune()
     try:
         body = await request.json()
     except Exception:
         body = {}
-    unet = _guest_pick("diffusion_models", r"turbo")
+    unet = _guest_model()
     clip = _guest_pick("text_encoders", r"qwen") or _guest_pick("text_encoders", r".")
     vae = _guest_pick("vae", r"qwen_image") or _guest_pick("vae", r".")
     if not (unet and clip and vae):
-        return web.json_response({"error": "Turbo 모델이 설치되어 있지 않습니다"}, status=503)
-    pos = _guest_clean_prompt(body.get("positive"), True)
+        return web.json_response({"error": "모델이 준비되어 있지 않습니다"}, status=503)
+    turbo = bool(re.search(r"turbo", unet, re.I))
+    pos = _guest_clean_prompt(body.get("positive"), turbo)
     neg = _guest_clean_prompt(body.get("negative"), False)
     if not pos:
         return web.json_response({"error": "프롬프트를 입력하세요"}, status=400)
     gkey = _guest_key(request)
-    if _guest_quota_used(gkey) >= _GUEST_DAILY_LIMIT:
-        return web.json_response({"error": f"오늘 만들 수 있는 {_GUEST_DAILY_LIMIT}장을 다 썼어요. 내일(한국 시간 0시 이후) 다시 와 주세요", "left": 0}, status=429)
+    lim = _guest_limit()
+    if _guest_quota_used(gkey) >= lim:
+        return web.json_response({"error": f"오늘 만들 수 있는 {lim}장을 다 썼어요. 내일(한국 시간 0시 이후) 다시 와 주세요", "left": 0, "limit": lim}, status=429)
     if _guest_pending_count() >= _GUEST_MAX_PENDING:
         return web.json_response({"error": "지금 사용하는 사람이 많아요. 잠시 뒤에 다시 눌러 주세요"}, status=429)
     w, h = _GUEST_SIZES.get(str(body.get("size") or "portrait"), _GUEST_SIZES["portrait"])
     seed = random.randint(0, 2**48)
+    steps, cfg, sampler = (8, 1.0, "euler") if turbo else (28, 5.0, "er_sde")
     wf = {
         "1": {"class_type": "UNETLoader", "inputs": {"unet_name": unet, "weight_dtype": "default"}},
         "2": {"class_type": "CLIPLoader", "inputs": {"clip_name": clip, "type": "stable_diffusion", "device": "default"}},
@@ -2671,7 +2815,7 @@ async def guest_generate(request: web.Request) -> web.Response:
         "11": {"class_type": "CLIPTextEncode", "inputs": {"clip": ["2", 0], "text": neg}},
         "12": {"class_type": "EmptyLatentImage", "inputs": {"width": w, "height": h, "batch_size": 1}},
         "29": {"class_type": "KSampler", "inputs": {"model": ["1", 0], "positive": ["10", 0], "negative": ["11", 0], "latent_image": ["12", 0],
-                                                     "seed": seed, "steps": 8, "cfg": 1.0, "sampler_name": "euler", "scheduler": "simple", "denoise": 1.0}},
+                                                     "seed": seed, "steps": steps, "cfg": cfg, "sampler_name": sampler, "scheduler": "simple", "denoise": 1.0}},
         "14": {"class_type": "VAEDecode", "inputs": {"samples": ["29", 0], "vae": ["3", 0]}},
         "90": {"class_type": "PreviewImage", "inputs": {"images": ["14", 0]}},
     }
@@ -2687,11 +2831,13 @@ async def guest_generate(request: web.Request) -> web.Response:
         return web.json_response({"error": "생성 요청이 거절되었습니다"}, status=500)
     _GUEST_JOBS[pid] = {"t": time.time(), "k": gkey}
     used = _guest_quota_add(gkey, 1)
-    return web.json_response({"id": pid, "seed": seed, "width": w, "height": h, "left": max(0, _GUEST_DAILY_LIMIT - used), "limit": _GUEST_DAILY_LIMIT})
+    return web.json_response({"id": pid, "seed": seed, "width": w, "height": h, "left": max(0, lim - used), "limit": lim})
 
 
 @routes.get("/mobile_api/guest/result/{pid}")
 async def guest_result(request: web.Request) -> web.StreamResponse:
+    if not _guest_authorized(request):
+        return _guest_denied()
     pid = request.match_info.get("pid", "")
     if pid not in _GUEST_JOBS:
         return web.json_response({"status": "unknown"}, status=404)

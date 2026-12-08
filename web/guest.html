@@ -121,8 +121,21 @@ function showQuota(left, limit) {
   $("gen").disabled = left <= 0;
   if (left <= 0) $("gen").textContent = "오늘 한도를 다 썼어요";
 }
+// 비밀번호가 바뀌었거나 주인이 공유를 끄면 401 → 로그인 화면으로 안내
+function relogin(msg) {
+  $("gen").disabled = true;
+  $("status").innerHTML = "";
+  const t = document.createElement("span"); t.textContent = (msg || "다시 로그인해 주세요") + " ";
+  const a = document.createElement("a"); a.href = "/"; a.textContent = "로그인 화면으로"; a.style.color = "#4c82fb";
+  $("status").append(t, a); $("status").classList.add("err");
+}
 async function loadQuota() {
-  try { const q = await (await fetch("./mobile_api/guest/quota", { cache: "no-store" })).json(); showQuota(q.left, q.limit); } catch (_) {}
+  try {
+    const r = await fetch("./mobile_api/guest/quota", { cache: "no-store" });
+    const q = await r.json().catch(() => ({}));
+    if (r.status === 401) { relogin(q.error); return; }
+    showQuota(q.left, q.limit);
+  } catch (_) {}
 }
 function setStatus(text, err) { const el = $("status"); el.textContent = text || ""; el.classList.toggle("err", !!err); }
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -135,6 +148,7 @@ async function generate() {
   try {
     const r = await fetch("./mobile_api/guest/generate", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ positive, negative }) });
     job = await r.json().catch(() => ({}));
+    if (r.status === 401) { relogin(job.error); return; }
     if (job.left != null) showQuota(job.left, job.limit);
     if (!r.ok || !job.id) throw new Error(job.error || `HTTP ${r.status}`);
   } catch (e) { setStatus(e.message, true); if (!/다 썼어요/.test(e.message)) $("gen").disabled = false; return; }
@@ -150,6 +164,7 @@ async function generate() {
         setStatus("완료"); return;
       }
       const st = await r.json().catch(() => ({}));
+      if (r.status === 401) { relogin(st.error); return; }
       if (st.status === "queued") setStatus(`대기 중… 앞에 ${st.ahead}개`);
       else if (st.status === "running") setStatus("그리는 중…");
       else if (st.status === "error") throw new Error(st.error || "생성 실패");

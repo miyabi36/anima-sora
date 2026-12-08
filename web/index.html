@@ -842,6 +842,32 @@
 
     <!-- TAB 2: SETTINGS -->
     <section class="tab-pane" id="tab-settings">
+      <div class="card" id="guestCard">
+        <div class="card-title">외부인 공유</div>
+        <div class="toggle-row">
+          <span>외부인 접속 허용 (/guest · 프롬프트와 결과만 보이는 화면)</span>
+          <input type="checkbox" id="guestEnabled" onchange="guestAdminSave({ enabled: this.checked })" />
+        </div>
+        <label class="field"><span>외부인 비밀번호</span>
+          <div style="display:flex;gap:6px">
+            <input type="text" id="guestPw" readonly style="flex:1;font-family:var(--mono)" />
+            <button class="mini-btn" onclick="guestCopyPw()">복사</button>
+            <button class="mini-btn danger" onclick="guestReroll()">새로 뽑기</button>
+          </div>
+        </label>
+        <label class="field"><span>외부인이 쓰는 모델</span><select id="guestModel" onchange="guestAdminSave({ model: this.value })"></select></label>
+        <label class="field"><span>1명당 하루 한도 (장, 한국 시간 0시 초기화)</span>
+          <div style="display:flex;gap:6px">
+            <input type="number" id="guestLimit" min="1" max="1000" style="flex:1" />
+            <button class="mini-btn accent" onclick="guestAdminSave({ limit: Number(document.getElementById('guestLimit').value) })">저장</button>
+          </div>
+        </label>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:12px;color:var(--muted)">
+          <span id="guestToday">오늘 사용량 불러오는 중</span>
+          <button class="mini-btn" onclick="if (confirm('오늘 외부인 사용량을 모두 0으로 되돌릴까요?')) guestAdminSave({ reset_today: true })">오늘 사용량 초기화</button>
+        </div>
+      </div>
+
       <div class="card">
         <div class="card-title">문법 설정</div>
         <div class="toggle-row">
@@ -1440,7 +1466,7 @@ function switchTab(name, btn) {
   else document.querySelector(`nav.tabs button[data-tab="${name}"]`)?.classList.add("active");
   scrollTabTop(name);
   if (name === "gallery") loadGallery();
-  if (name === "settings") gauthRefresh();
+  if (name === "settings") { gauthRefresh(); guestAdminLoad(); }
   if (name === "blocks" || name === "wildcards") { state.promptSource = name; refreshGenLabel(); }
 }
 
@@ -3519,6 +3545,38 @@ async function currentImageBody(extra = {}) {
 }
 // ---------------- Google Drive 계정 로그인 (기기 코드 방식) ----------------
 const gauth = { url: "", code: "", timer: null, interval: 5 };
+// ---------------- 외부인 공유 설정 ----------------
+function guestAdminRender(d) {
+  if (!d || d.error) { if (d && d.error) toast(d.error); return; }
+  document.getElementById("guestEnabled").checked = !!d.enabled;
+  document.getElementById("guestPw").value = d.password || "";
+  document.getElementById("guestLimit").value = d.limit;
+  const sel = document.getElementById("guestModel");
+  const auto = `자동 (turbo 우선)${d.model ? "" : " · 지금: " + (d.model_effective || "없음")}`;
+  sel.innerHTML = `<option value="">${escapeHtml(auto)}</option>` + (d.models || []).map(m => `<option value="${escapeHtml(m)}">${escapeHtml(m)}</option>`).join("");
+  sel.value = d.model || "";
+  document.getElementById("guestToday").textContent = `오늘 외부인 ${d.today?.guests || 0}명 · ${d.today?.images || 0}장 생성`;
+}
+async function guestAdminLoad() {
+  try { guestAdminRender(await (await fetch(apiUrl("/mobile_api/guest/admin"), { cache: "no-store" })).json()); }
+  catch (_) { document.getElementById("guestToday").textContent = "외부인 설정을 불러오지 못했습니다"; }
+}
+async function guestAdminSave(patch) {
+  try {
+    const r = await fetch(apiUrl("/mobile_api/guest/admin"), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(patch) });
+    const d = await r.json(); guestAdminRender(d);
+    if (r.ok) toast(patch.reroll ? "새 비밀번호를 뽑았습니다. 들어와 있던 외부인은 다시 로그인해야 합니다" : patch.enabled === true ? "외부인 공유를 켰습니다" : patch.enabled === false ? "외부인 공유를 껐습니다" : "저장했습니다");
+  } catch (e) { toast("저장 실패: " + e.message); guestAdminLoad(); }
+}
+function guestReroll() {
+  if (confirm("외부인 비밀번호를 새로 뽑을까요? 지금 쓰고 있는 외부인은 바로 로그아웃됩니다.")) guestAdminSave({ reroll: true });
+}
+async function guestCopyPw() {
+  const v = document.getElementById("guestPw").value;
+  try { await navigator.clipboard.writeText(v); toast("비밀번호를 복사했습니다"); }
+  catch (_) { const el = document.getElementById("guestPw"); el.select(); document.execCommand("copy"); toast("비밀번호를 복사했습니다"); }
+}
+
 async function gauthRefresh() {
   const el = document.getElementById("gauthStatus");
   if (!el) return;
