@@ -2543,6 +2543,10 @@ async def update_rollback(request: web.Request) -> web.Response:
 _GUEST_JOBS: dict = {}          # prompt_id -> 등록 시각
 _GUEST_MAX_PENDING = 3          # 외부인 작업이 동시에 이만큼 밀려 있으면 잠시 거절
 _GUEST_SIZES = {"portrait": (768, 1344), "landscape": (1344, 768), "square": (1024, 1024)}
+_GUEST_DAILY_LIMIT = 50         # 외부인 1명(Worker 가 넘긴 X-Guest-Id)당 하루(한국 시간) 생성 한도
+_GUEST_QUOTA_FILE = EXT_DIR / "guest_quota.json"   # 재시작해도 오늘 쓴 장수 유지 (레포에는 없음)
+_GUEST_QUOTA: dict = {}
+_GUEST_QUOTA_LOCK = threading.Lock()
 _GUEST_QUALITY_RE = re.compile(r"^(masterpiece|best quality|amazing quality|good quality|high quality|very aesthetic|aesthetic|highly detailed|ultra detailed|absurdres|highres|score_\d+(_up)?)$", re.I)
 
 
@@ -2564,10 +2568,56 @@ def _guest_clean_prompt(text: str, strip_quality: bool) -> str:
     return ", ".join(t for t in parts if t and not _GUEST_QUALITY_RE.match(t))
 
 
+def _guest_today() -> str:
+    return time.strftime("%Y-%m-%d", time.gmtime(time.time() + 9 * 3600))
+
+
+def _guest_key(request: web.Request) -> str:
+    gid = re.sub(r"[^0-9a-fA-F]", "", request.headers.get("X-Guest-Id", ""))[:64]
+    return gid or ("ip:" + str(request.remote or "unknown"))
+
+
+def _guest_quota_load() -> dict:
+    global _GUEST_QUOTA
+    today = _guest_today()
+    if _GUEST_QUOTA.get("day") != today:
+        data = {}
+        try:
+            data = json.loads(_GUEST_QUOTA_FILE.read_text(encoding="utf-8"))
+        except Exception:
+            pass
+        _GUEST_QUOTA = data if data.get("day") == today else {"day": today, "used": {}}
+    return _GUEST_QUOTA
+
+
+def _guest_quota_used(key: str) -> int:
+    with _GUEST_QUOTA_LOCK:
+        return int(_guest_quota_load()["used"].get(key, 0))
+
+
+def _guest_quota_add(key: str, n: int) -> int:
+    with _GUEST_QUOTA_LOCK:
+        q = _guest_quota_load()
+        q["used"][key] = max(0, int(q["used"].get(key, 0)) + n)
+        try:
+            tmp = _GUEST_QUOTA_FILE.with_suffix(".part")
+            tmp.write_text(json.dumps(q), encoding="utf-8")
+            os.replace(tmp, _GUEST_QUOTA_FILE)
+        except Exception:
+            pass
+        return q["used"][key]
+
+
+@routes.get("/mobile_api/guest/quota")
+async def guest_quota(request: web.Request) -> web.Response:
+    used = _guest_quota_used(_guest_key(request))
+    return web.json_response({"used": used, "limit": _GUEST_DAILY_LIMIT, "left": max(0, _GUEST_DAILY_LIMIT - used)})
+
+
 def _guest_prune() -> None:
     now = time.time()
-    for pid, t in list(_GUEST_JOBS.items()):
-        if now - t > 3600:
+    for pid, job in list(_GUEST_JOBS.items()):
+        if now - job["t"] > 3600:
             _GUEST_JOBS.pop(pid, None)
 
 
@@ -2606,6 +2656,9 @@ async def guest_generate(request: web.Request) -> web.Response:
     neg = _guest_clean_prompt(body.get("negative"), False)
     if not pos:
         return web.json_response({"error": "프롬프트를 입력하세요"}, status=400)
+    gkey = _guest_key(request)
+    if _guest_quota_used(gkey) >= _GUEST_DAILY_LIMIT:
+        return web.json_response({"error": f"오늘 만들 수 있는 {_GUEST_DAILY_LIMIT}장을 다 썼어요. 내일(한국 시간 0시 이후) 다시 와 주세요", "left": 0}, status=429)
     if _guest_pending_count() >= _GUEST_MAX_PENDING:
         return web.json_response({"error": "지금 사용하는 사람이 많아요. 잠시 뒤에 다시 눌러 주세요"}, status=429)
     w, h = _GUEST_SIZES.get(str(body.get("size") or "portrait"), _GUEST_SIZES["portrait"])
@@ -2632,8 +2685,9 @@ async def guest_generate(request: web.Request) -> web.Response:
     pid = (data or {}).get("prompt_id")
     if not pid:
         return web.json_response({"error": "생성 요청이 거절되었습니다"}, status=500)
-    _GUEST_JOBS[pid] = time.time()
-    return web.json_response({"id": pid, "seed": seed, "width": w, "height": h})
+    _GUEST_JOBS[pid] = {"t": time.time(), "k": gkey}
+    used = _guest_quota_add(gkey, 1)
+    return web.json_response({"id": pid, "seed": seed, "width": w, "height": h, "left": max(0, _GUEST_DAILY_LIMIT - used), "limit": _GUEST_DAILY_LIMIT})
 
 
 @routes.get("/mobile_api/guest/result/{pid}")
@@ -2661,7 +2715,9 @@ async def guest_result(request: web.Request) -> web.StreamResponse:
         return web.json_response({"status": "running"})
     imgs = ((item.get("outputs") or {}).get("90") or {}).get("images") or []
     if not imgs:
-        _GUEST_JOBS.pop(pid, None)
+        job = _GUEST_JOBS.pop(pid, None)
+        if job:
+            _guest_quota_add(job["k"], -1)  # 실패한 생성은 한도에서 빼 준다
         msg = ""
         try:
             for m in (item.get("status") or {}).get("messages") or []:

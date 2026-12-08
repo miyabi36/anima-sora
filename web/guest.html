@@ -38,7 +38,7 @@
 </head>
 <body>
 <div class="wrap">
-  <header><b>Anima MUI</b><span>Turbo</span></header>
+  <header><b>Anima MUI</b><span id="quota">Turbo</span></header>
   <div>
     <label for="pos">프롬프트</label>
     <textarea id="pos" rows="5" placeholder="그리고 싶은 것을 태그로 적어 주세요"></textarea>
@@ -115,6 +115,15 @@ $("clearAll").onclick = async () => {
   urls.forEach(u => URL.revokeObjectURL(u)); urls.clear(); render();
 };
 
+function showQuota(left, limit) {
+  if (left == null) return;
+  $("quota").textContent = `오늘 남은 장수 ${left} / ${limit || 50}`;
+  $("gen").disabled = left <= 0;
+  if (left <= 0) $("gen").textContent = "오늘 한도를 다 썼어요";
+}
+async function loadQuota() {
+  try { const q = await (await fetch("./mobile_api/guest/quota", { cache: "no-store" })).json(); showQuota(q.left, q.limit); } catch (_) {}
+}
 function setStatus(text, err) { const el = $("status"); el.textContent = text || ""; el.classList.toggle("err", !!err); }
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
@@ -126,9 +135,10 @@ async function generate() {
   try {
     const r = await fetch("./mobile_api/guest/generate", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ positive, negative }) });
     job = await r.json().catch(() => ({}));
+    if (job.left != null) showQuota(job.left, job.limit);
     if (!r.ok || !job.id) throw new Error(job.error || `HTTP ${r.status}`);
-  } catch (e) { setStatus(e.message, true); $("gen").disabled = false; return; }
-  $("gen").disabled = false;
+  } catch (e) { setStatus(e.message, true); if (!/다 썼어요/.test(e.message)) $("gen").disabled = false; return; }
+  if (job.left > 0) $("gen").disabled = false;
   pending++; render(); setStatus("대기 중…");
   try {
     for (let i = 0; i < 400; i++) {
@@ -147,7 +157,7 @@ async function generate() {
     }
     throw new Error("시간이 너무 오래 걸려요. 다시 시도해 주세요");
   } catch (e) { setStatus(e.message, true); }
-  finally { pending--; render(); }
+  finally { pending--; render(); loadQuota(); }
 }
 $("gen").onclick = generate;
 
@@ -156,6 +166,7 @@ for (const id of ["pos", "neg"]) $(id).addEventListener("input", () => {
 });
 try { const d = JSON.parse(localStorage.getItem(DRAFT) || "null"); if (d) { $("pos").value = d.pos || ""; $("neg").value = d.neg || ""; } } catch (_) {}
 
+loadQuota();
 openDb().then(d => { db = d; render(); }).catch(() => setStatus("이 브라우저에서는 결과 저장을 쓸 수 없어요", true));
 </script>
 </body>
