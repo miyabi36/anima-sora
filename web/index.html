@@ -7,7 +7,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <link rel="manifest" href="./manifest.json" id="pwa-manifest" />
-  <title>Anima-SORA Mobile</title>
+  <title>Anima MUI</title>
   <style>
     :root, [data-theme="dark"] {
       --bg: #0c0d10;
@@ -617,7 +617,7 @@
   <header>
     <div class="brand">
       <span class="dot" id="statusDot"></span>
-      <span>Anima-SORA</span>
+      <span>Anima MUI</span>
     </div>
     <div class="header-actions">
       <span id="statusText" style="font-size:12px;color:var(--muted);white-space:nowrap">연결 중</span>
@@ -681,6 +681,15 @@
             <button class="mini-btn" onclick="saveFreeAsSet()">조합 프리셋으로 저장</button>
           </div>
         </details>
+      </div>
+
+      <!-- LoRA 빠른 선택: 프롬프트 칸과 블록(프리셋) 목록 사이. 설정 탭의 LoRA 목록과 같은 상태를 씀 -->
+      <div class="card" id="loraQuickCard">
+        <div class="prompt-bar-head" style="margin-bottom:6px">
+          <span>LoRA (<strong id="loraQuickCount">0</strong>개)</span>
+          <button class="mini-btn" onclick="addLoraSlot()">+ LoRA 추가</button>
+        </div>
+        <div id="loraListQuick"></div>
       </div>
 
       <!-- Random artists (랜덤작태) -->
@@ -1407,10 +1416,20 @@ function switchRightTab(name) {
   if (name === "gallery") loadGallery();
 }
 
+// 하단 메뉴로 탭을 옮기면 그 탭의 맨 위부터 보이게 한다 (폰: main, 아이패드: 왼쪽/오른쪽 칸)
+function scrollTabTop(name) {
+  const pane = document.getElementById("tab-" + name);
+  const scroller = pane?.closest(".left-scroll, .right-scroll, main");
+  const go = el => { if (!el) return; if (el.scrollTo) el.scrollTo({ top: 0, behavior: "auto" }); else el.scrollTop = 0; };
+  if (isIpadLayout()) go(scroller);
+  else go(document.querySelector("main"));
+}
+
 function switchTab(name, btn) {
   hideAutocomplete();
   if (isIpadLayout() && (name === "result" || name === "gallery")) {
     switchRightTab(name);
+    scrollTabTop(name);
     return;
   }
   const scope = isIpadLayout() ? ".left-scroll .tab-pane" : ".tab-pane";
@@ -1419,6 +1438,7 @@ function switchTab(name, btn) {
   document.querySelectorAll("nav.tabs button").forEach(b => b.classList.remove("active"));
   if (btn) btn.classList.add("active");
   else document.querySelector(`nav.tabs button[data-tab="${name}"]`)?.classList.add("active");
+  scrollTabTop(name);
   if (name === "gallery") loadGallery();
   if (name === "settings") gauthRefresh();
   if (name === "blocks" || name === "wildcards") { state.promptSource = name; refreshGenLabel(); }
@@ -2547,19 +2567,32 @@ async function downloadLora() {
 }
 
 function renderLoras() {
-  const box = document.getElementById("loraList"); box.innerHTML = "";
-  state.loras.forEach((slot, idx) => {
+  const boxes = ["loraList", "loraListQuick"].map(id => document.getElementById(id)).filter(Boolean);
+  boxes.forEach(b => { b.innerHTML = ""; });
+  const qc = document.getElementById("loraQuickCount"); if (qc) qc.textContent = state.loras.length;
+  const quick = document.getElementById("loraListQuick");
+  if (quick && !state.loras.length) quick.innerHTML = `<div style="font-size:12px;color:var(--muted)">선택한 LoRA가 없습니다. + LoRA 추가로 고르세요.</div>`;
+  for (const box of boxes) state.loras.forEach((slot, idx) => {
     const div = document.createElement("div"); div.className = "lora-item";
     const opts = state.models.loras.map(l => `<option value="${escapeHtml(l)}" ${l === slot.name ? "selected" : ""}>${escapeHtml(l)}</option>`).join("");
     div.innerHTML = `<div class="lora-top"><select data-k="name" style="flex:1">${opts}</select><button class="mini-btn danger" data-k="del">삭제</button></div>
       <div style="display:flex;align-items:center;gap:8px;font-size:12px;color:var(--muted)"><span>강도: <strong data-k="val">${slot.strength.toFixed(2)}</strong></span>
       <input type="range" min="-1" max="2" step="0.05" value="${slot.strength}" data-k="str" style="flex:1" /></div>`;
-    div.querySelector('[data-k="name"]').onchange = e => { slot.name = e.target.value; assemblePrompt(); };
-    div.querySelector('[data-k="str"]').oninput = e => { slot.strength = Number(e.target.value); div.querySelector('[data-k="val"]').textContent = slot.strength.toFixed(2); assemblePrompt(); };
+    div.querySelector('[data-k="name"]').onchange = e => { slot.name = e.target.value; renderLoras(); };
+    div.querySelector('[data-k="str"]').oninput = e => { slot.strength = Number(e.target.value); syncLoraStrength(idx, e.target); assemblePrompt(); };
     div.querySelector('[data-k="del"]').onclick = () => { state.loras.splice(idx, 1); renderLoras(); assemblePrompt(); };
     box.appendChild(div);
   });
   try { assemblePrompt(); } catch (_) {}
+}
+// 같은 LoRA 칸이 블록 탭·설정 탭 두 곳에 있으니, 강도를 움직이면 다른 쪽 표시도 맞춘다
+function syncLoraStrength(idx, src) {
+  const slot = state.loras[idx]; if (!slot) return;
+  for (const id of ["loraList", "loraListQuick"]) {
+    const item = document.getElementById(id)?.querySelectorAll(".lora-item")[idx]; if (!item) continue;
+    item.querySelector('[data-k="val"]').textContent = slot.strength.toFixed(2);
+    const r = item.querySelector('[data-k="str"]'); if (r && r !== src) r.value = slot.strength;
+  }
 }
 function addLoraSlot() {
   if (!state.models.loras.length) { toast("설치된 LoRA가 없습니다."); return; }

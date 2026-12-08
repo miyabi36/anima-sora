@@ -1,4 +1,4 @@
-# Anima Sora (ComfyUI-AnimaMobileUI)
+# Anima MUI (ComfyUI-AnimaMobileUI)
 
 ComfyUI 커스텀 노드. 폰/아이패드용 UI(`/ipad`, `/mobile`).
 

@@ -849,8 +849,8 @@ async def serve_ipad_with_slash(request: web.Request) -> web.StreamResponse:
 @routes.get("/mobile/manifest.json")
 async def serve_manifest(request: web.Request) -> web.Response:
     return web.json_response({
-        "name": "Anima-SORA Mobile",
-        "short_name": "Anima-SORA",
+        "name": "Anima MUI",
+        "short_name": "Anima MUI",
         "start_url": "./",
         "display": "standalone",
         "background_color": "#0f1117",
