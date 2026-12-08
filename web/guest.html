@@ -53,6 +53,8 @@
   .chip { flex:none; background:var(--surface-2); color:var(--text); border:1px solid var(--border); border-radius:999px; padding:7px 12px; font-size:13px; white-space:nowrap; }
   .chip.on { background:var(--accent); border-color:var(--accent); color:#fff; }
   .chip.added { border-color:#2ebd7c; }
+  #toast { position:fixed; left:50%; bottom:24px; transform:translateX(-50%) translateY(20px); max-width:90vw; background:rgba(20,20,24,.92); color:#fff; font-size:13px; padding:9px 14px; border-radius:10px; opacity:0; pointer-events:none; transition:opacity .2s, transform .2s; z-index:50; }
+  #toast.show { opacity:1; transform:translateX(-50%) translateY(0); }
   .ex-hint { font-size:11px; color:var(--muted); margin-top:6px; }
   .ac { position:fixed; z-index:20; background:var(--surface-2); border:1px solid var(--border); border-radius:10px; max-height:220px; overflow-y:auto; display:none; box-shadow:0 8px 24px rgba(0,0,0,.4); }
   .ac.show { display:block; }
@@ -259,6 +261,10 @@ function readParams() {
 }
 for (const id of ["pSeed", "pSteps", "pCfg", "pSampler", "pSched"]) $(id).addEventListener("change", readParams);
 $("pReset").onclick = () => { if (!GS) return; P = paramDefaults(); paintParams(); saveParams(); };
+function toast(msg) {
+  const el = $("toast"); el.textContent = msg; el.classList.add("show");
+  clearTimeout(el._t); el._t = setTimeout(() => el.classList.remove("show"), 2300);
+}
 function escapeHtml(t) { return String(t).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
 function setStatus(text, err) { const el = $("status"); el.textContent = text || ""; el.classList.toggle("err", !!err); }
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -342,7 +348,14 @@ function renderExBlocks() {
     chip.textContent = b.label || tags.slice(0, 3).join(", "); chip.title = b.tags;
     chip.onclick = () => {
       if (hasAll("pos", tags)) { removeTags("pos", tags); removeTags("neg", uc); }
-      else { addTags("pos", tags); if (uc.length) addTags("neg", uc); }
+      else {
+        addTags("pos", tags);
+        if (uc.length) {
+          const had = new Set(splitTags($("neg").value)), fresh = uc.filter(t => !had.has(t));
+          addTags("neg", uc);
+          if (fresh.length) toast("네거티브에 추가됨: " + fresh.join(", "));
+        }
+      }
       saveDraft(); renderExBlocks();
     };
     box.appendChild(chip);
@@ -420,5 +433,6 @@ window.addEventListener("scroll", acHide, { passive: true });
 loadExamples();
 openDb().then(d => { db = d; render(); }).catch(() => setStatus("이 브라우저에서는 결과 저장을 쓸 수 없어요", true));
 </script>
+<div id="toast"></div>
 </body>
 </html>

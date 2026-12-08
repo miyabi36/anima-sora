@@ -2223,7 +2223,11 @@ function renderBlocks() {
     card.querySelector('[data-act="toggle"]').onclick = () => {
       pushUndo();
       b.active = !b.active;
-      if (b.active) inlineAddBlock(b);
+      if (b.active) {
+        inlineAddBlock(b);
+        const ucA = (state.inlineMap[b.id] || {}).uc;
+        if (ucA) toast("네거티브에 추가됨: " + ucA);
+      }
       else if (!inlineRemoveBlock(b)) toast("프롬프트 칸에서 고친 부분이라 자동으로 빼지 못했습니다. 직접 지워 주세요");
       afterInlineChange();
       renderWizardSteps(); renderBlocks(); assemblePrompt(); persistPresets();
