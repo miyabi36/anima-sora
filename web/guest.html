@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+<meta name="theme-color" content="#0c0d10" />
+<title>Anima MUI</title>
+<style>
+  :root { --bg:#0c0d10; --surface:#13151a; --surface-2:#1a1d24; --border:rgba(240,242,245,.1); --text:#f0f2f5; --muted:#8b91a0; --accent:#3266d9; --danger:#e55365; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font-family:"Pretendard",-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; }
+  .wrap { max-width:680px; margin:0 auto; padding:16px 16px calc(32px + env(safe-area-inset-bottom)); display:flex; flex-direction:column; gap:12px; }
+  header { display:flex; align-items:center; justify-content:space-between; }
+  header b { font-size:17px; }
+  header span { font-size:12px; color:var(--muted); }
+  label { font-size:12px; color:var(--muted); display:block; margin-bottom:6px; }
+  textarea { width:100%; background:var(--surface); color:var(--text); border:1px solid var(--border); border-radius:12px; padding:12px; font-size:15px; line-height:1.5; resize:vertical; font-family:inherit; }
+  button { font:inherit; border:0; border-radius:12px; cursor:pointer; }
+  #gen { background:var(--accent); color:#fff; font-size:16px; font-weight:600; padding:14px; }
+  #gen:disabled { opacity:.6; cursor:default; }
+  #status { font-size:13px; color:var(--muted); min-height:18px; }
+  #status.err { color:var(--danger); }
+  .results-head { display:flex; justify-content:space-between; align-items:center; margin-top:8px; font-size:13px; color:var(--muted); }
+  .grid { display:grid; grid-template-columns:repeat(2,1fr); gap:8px; }
+  @media (min-width:600px) { .grid { grid-template-columns:repeat(3,1fr); } }
+  .grid figure { margin:0; position:relative; background:var(--surface); border-radius:10px; overflow:hidden; aspect-ratio:768/1344; }
+  .grid img { width:100%; height:100%; object-fit:cover; display:block; cursor:pointer; }
+  .grid .pending { display:grid; place-items:center; color:var(--muted); font-size:13px; height:100%; }
+  .empty { color:var(--muted); font-size:13px; text-align:center; padding:24px 0; }
+  .viewer { position:fixed; inset:0; background:rgba(0,0,0,.92); display:none; flex-direction:column; z-index:10; }
+  .viewer.on { display:flex; }
+  .viewer img { flex:1; min-height:0; object-fit:contain; width:100%; }
+  .viewer .bar { display:flex; gap:8px; padding:12px 16px calc(12px + env(safe-area-inset-bottom)); }
+  .viewer .bar button, .viewer .bar a { flex:1; padding:12px; background:var(--surface-2); color:var(--text); text-align:center; text-decoration:none; border-radius:12px; font-size:14px; }
+  .viewer .bar .del { color:var(--danger); }
+  .mini { background:var(--surface-2); color:var(--muted); padding:6px 10px; font-size:12px; border-radius:8px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header><b>Anima MUI</b><span>Turbo</span></header>
+  <div>
+    <label for="pos">프롬프트</label>
+    <textarea id="pos" rows="5" placeholder="그리고 싶은 것을 태그로 적어 주세요"></textarea>
+  </div>
+  <div>
+    <label for="neg">제외할 것 (UC)</label>
+    <textarea id="neg" rows="3"></textarea>
+  </div>
+  <button id="gen">생성하기</button>
+  <div id="status"></div>
+  <div class="results-head"><span>내가 만든 그림 (이 기기에만 저장)</span><button class="mini" id="clearAll">전체 지우기</button></div>
+  <div class="grid" id="grid"></div>
+</div>
+
+<div class="viewer" id="viewer">
+  <img id="viewImg" alt="" />
+  <div class="bar">
+    <a id="viewSave" download="anima.png">저장</a>
+    <button class="del" id="viewDel">삭제</button>
+    <button id="viewClose">닫기</button>
+  </div>
+</div>
+
+<script>
+// 결과 이미지는 서버에 남기지 않고 이 브라우저의 IndexedDB 에만 저장한다
+const DB_NAME = "anima_guest", STORE = "images", DRAFT = "anima_guest_draft_v1";
+const $ = id => document.getElementById(id);
+let db, pending = 0, viewing = null;
+
+function openDb() {
+  return new Promise((res, rej) => {
+    const r = indexedDB.open(DB_NAME, 1);
+    r.onupgradeneeded = () => r.result.createObjectStore(STORE, { keyPath: "id", autoIncrement: true });
+    r.onsuccess = () => res(r.result);
+    r.onerror = () => rej(r.error);
+  });
+}
+function tx(mode, fn) {
+  return new Promise((res, rej) => {
+    const t = db.transaction(STORE, mode); const req = fn(t.objectStore(STORE));
+    t.oncomplete = () => res(req && req.result); t.onerror = () => rej(t.error);
+  });
+}
+const urls = new Map();
+async function render() {
+  const items = (await tx("readonly", s => s.getAll())) || [];
+  items.sort((a, b) => b.id - a.id);
+  const grid = $("grid"); grid.innerHTML = "";
+  for (let i = 0; i < pending; i++) grid.insertAdjacentHTML("beforeend", `<figure><div class="pending">만드는 중…</div></figure>`);
+  for (const it of items) {
+    if (!urls.has(it.id)) urls.set(it.id, URL.createObjectURL(it.blob));
+    const fig = document.createElement("figure");
+    const img = document.createElement("img"); img.src = urls.get(it.id); img.alt = it.positive || "";
+    img.onclick = () => openViewer(it);
+    fig.appendChild(img); grid.appendChild(fig);
+  }
+  if (!items.length && !pending) grid.innerHTML = `<div class="empty" style="grid-column:1/-1">아직 만든 그림이 없어요</div>`;
+}
+function openViewer(it) {
+  viewing = it; $("viewImg").src = urls.get(it.id);
+  $("viewSave").href = urls.get(it.id); $("viewSave").download = `anima_${it.id}.png`;
+  $("viewer").classList.add("on");
+}
+$("viewClose").onclick = () => { $("viewer").classList.remove("on"); viewing = null; };
+$("viewDel").onclick = async () => {
+  if (!viewing || !confirm("이 그림을 지울까요?")) return;
+  await tx("readwrite", s => s.delete(viewing.id));
+  URL.revokeObjectURL(urls.get(viewing.id)); urls.delete(viewing.id);
+  $("viewer").classList.remove("on"); viewing = null; render();
+};
+$("clearAll").onclick = async () => {
+  if (!confirm("이 기기에 저장된 그림을 모두 지울까요?")) return;
+  await tx("readwrite", s => s.clear());
+  urls.forEach(u => URL.revokeObjectURL(u)); urls.clear(); render();
+};
+
+function setStatus(text, err) { const el = $("status"); el.textContent = text || ""; el.classList.toggle("err", !!err); }
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+async function generate() {
+  const positive = $("pos").value.trim(), negative = $("neg").value.trim();
+  if (!positive) { setStatus("프롬프트를 입력하세요", true); return; }
+  $("gen").disabled = true; setStatus("요청 보내는 중…");
+  let job;
+  try {
+    const r = await fetch("./mobile_api/guest/generate", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ positive, negative }) });
+    job = await r.json().catch(() => ({}));
+    if (!r.ok || !job.id) throw new Error(job.error || `HTTP ${r.status}`);
+  } catch (e) { setStatus(e.message, true); $("gen").disabled = false; return; }
+  $("gen").disabled = false;
+  pending++; render(); setStatus("대기 중…");
+  try {
+    for (let i = 0; i < 400; i++) {
+      await sleep(1500);
+      const r = await fetch(`./mobile_api/guest/result/${encodeURIComponent(job.id)}`, { cache: "no-store" });
+      if ((r.headers.get("Content-Type") || "").startsWith("image/")) {
+        const blob = await r.blob();
+        await tx("readwrite", s => s.add({ blob, positive, negative, seed: job.seed, at: Date.now() }));
+        setStatus("완료"); return;
+      }
+      const st = await r.json().catch(() => ({}));
+      if (st.status === "queued") setStatus(`대기 중… 앞에 ${st.ahead}개`);
+      else if (st.status === "running") setStatus("그리는 중…");
+      else if (st.status === "error") throw new Error(st.error || "생성 실패");
+      else if (st.status === "unknown") throw new Error("작업을 찾을 수 없어요 (서버가 다시 켜졌을 수 있어요)");
+    }
+    throw new Error("시간이 너무 오래 걸려요. 다시 시도해 주세요");
+  } catch (e) { setStatus(e.message, true); }
+  finally { pending--; render(); }
+}
+$("gen").onclick = generate;
+
+for (const id of ["pos", "neg"]) $(id).addEventListener("input", () => {
+  try { localStorage.setItem(DRAFT, JSON.stringify({ pos: $("pos").value, neg: $("neg").value })); } catch (_) {}
+});
+try { const d = JSON.parse(localStorage.getItem(DRAFT) || "null"); if (d) { $("pos").value = d.pos || ""; $("neg").value = d.neg || ""; } } catch (_) {}
+
+openDb().then(d => { db = d; render(); }).catch(() => setStatus("이 브라우저에서는 결과 저장을 쓸 수 없어요", true));
+</script>
+</body>
+</html>

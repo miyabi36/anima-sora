@@ -2532,4 +2532,161 @@ async def update_rollback(request: web.Request) -> web.Response:
     return web.json_response({"restored": restored, "needs_restart": any(r.endswith(".py") for r in restored)})
 
 
+# ============================================================================
+# 외부인(guest) 전용: /guest 화면 + 생성 API 3개
+#  - 모델은 이름에 turbo 가 들어간 diffusion 모델로 고정 (8 steps · CFG 1 · euler · simple)
+#  - 결과는 output 폴더가 아니라 ComfyUI temp 폴더에 PreviewImage 로만 저장 → 드라이브 백업 대상 아님
+#  - 결과를 한 번 내려주면 temp 파일은 바로 지움. 이미지는 외부인 브라우저(IndexedDB)에만 남음
+#  - 외부인이 다른 사람 결과를 못 보도록, 여기서 발급한 prompt_id 만 조회 가능
+#  - 외부인 접근 제한(이 3개 경로만 허용)은 앞단 Worker 가 한다
+# ============================================================================
+_GUEST_JOBS: dict = {}          # prompt_id -> 등록 시각
+_GUEST_MAX_PENDING = 3          # 외부인 작업이 동시에 이만큼 밀려 있으면 잠시 거절
+_GUEST_SIZES = {"portrait": (768, 1344), "landscape": (1344, 768), "square": (1024, 1024)}
+_GUEST_QUALITY_RE = re.compile(r"^(masterpiece|best quality|amazing quality|good quality|high quality|very aesthetic|aesthetic|highly detailed|ultra detailed|absurdres|highres|score_\d+(_up)?)$", re.I)
+
+
+def _guest_pick(kind: str, pattern: str) -> str | None:
+    try:
+        names = folder_paths.get_filename_list(kind)
+    except Exception:
+        names = []
+    rx = re.compile(pattern, re.I)
+    hits = [n for n in names if rx.search(n)]
+    return sorted(hits)[-1] if hits else None
+
+
+def _guest_clean_prompt(text: str, strip_quality: bool) -> str:
+    text = str(text or "")[:2000].replace("\r", " ")
+    if not strip_quality:
+        return text.strip()
+    parts = [t.strip() for t in text.replace("\n", ",").split(",")]
+    return ", ".join(t for t in parts if t and not _GUEST_QUALITY_RE.match(t))
+
+
+def _guest_prune() -> None:
+    now = time.time()
+    for pid, t in list(_GUEST_JOBS.items()):
+        if now - t > 3600:
+            _GUEST_JOBS.pop(pid, None)
+
+
+def _guest_pending_count() -> int:
+    try:
+        running, pending = PromptServer.instance.prompt_queue.get_current_queue()
+        ids = {item[1] for item in list(running) + list(pending)}
+    except Exception:
+        return 0
+    return sum(1 for pid in _GUEST_JOBS if pid in ids)
+
+
+@routes.get("/guest")
+async def serve_guest(request: web.Request) -> web.StreamResponse:
+    f = WEB_DIR / "guest.html"
+    if not f.exists():
+        return web.Response(text="guest.html not found", status=404)
+    return web.FileResponse(f, headers={"Cache-Control": "no-cache"})
+
+
+@routes.post("/mobile_api/guest/generate")
+async def guest_generate(request: web.Request) -> web.Response:
+    import aiohttp
+    import random
+    _guest_prune()
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    unet = _guest_pick("diffusion_models", r"turbo")
+    clip = _guest_pick("text_encoders", r"qwen") or _guest_pick("text_encoders", r".")
+    vae = _guest_pick("vae", r"qwen_image") or _guest_pick("vae", r".")
+    if not (unet and clip and vae):
+        return web.json_response({"error": "Turbo 모델이 설치되어 있지 않습니다"}, status=503)
+    pos = _guest_clean_prompt(body.get("positive"), True)
+    neg = _guest_clean_prompt(body.get("negative"), False)
+    if not pos:
+        return web.json_response({"error": "프롬프트를 입력하세요"}, status=400)
+    if _guest_pending_count() >= _GUEST_MAX_PENDING:
+        return web.json_response({"error": "지금 사용하는 사람이 많아요. 잠시 뒤에 다시 눌러 주세요"}, status=429)
+    w, h = _GUEST_SIZES.get(str(body.get("size") or "portrait"), _GUEST_SIZES["portrait"])
+    seed = random.randint(0, 2**48)
+    wf = {
+        "1": {"class_type": "UNETLoader", "inputs": {"unet_name": unet, "weight_dtype": "default"}},
+        "2": {"class_type": "CLIPLoader", "inputs": {"clip_name": clip, "type": "stable_diffusion", "device": "default"}},
+        "3": {"class_type": "VAELoader", "inputs": {"vae_name": vae}},
+        "10": {"class_type": "CLIPTextEncode", "inputs": {"clip": ["2", 0], "text": pos}},
+        "11": {"class_type": "CLIPTextEncode", "inputs": {"clip": ["2", 0], "text": neg}},
+        "12": {"class_type": "EmptyLatentImage", "inputs": {"width": w, "height": h, "batch_size": 1}},
+        "29": {"class_type": "KSampler", "inputs": {"model": ["1", 0], "positive": ["10", 0], "negative": ["11", 0], "latent_image": ["12", 0],
+                                                     "seed": seed, "steps": 8, "cfg": 1.0, "sampler_name": "euler", "scheduler": "simple", "denoise": 1.0}},
+        "14": {"class_type": "VAEDecode", "inputs": {"samples": ["29", 0], "vae": ["3", 0]}},
+        "90": {"class_type": "PreviewImage", "inputs": {"images": ["14", 0]}},
+    }
+    port = getattr(PromptServer.instance, "port", None) or 8188
+    try:
+        async with aiohttp.ClientSession() as sess:
+            async with sess.post(f"http://127.0.0.1:{port}/prompt", json={"prompt": wf, "client_id": "anima-guest"}) as r:
+                data = await r.json(content_type=None)
+    except Exception as exc:
+        return web.json_response({"error": f"등록 실패: {type(exc).__name__}"}, status=500)
+    pid = (data or {}).get("prompt_id")
+    if not pid:
+        return web.json_response({"error": "생성 요청이 거절되었습니다"}, status=500)
+    _GUEST_JOBS[pid] = time.time()
+    return web.json_response({"id": pid, "seed": seed, "width": w, "height": h})
+
+
+@routes.get("/mobile_api/guest/result/{pid}")
+async def guest_result(request: web.Request) -> web.StreamResponse:
+    pid = request.match_info.get("pid", "")
+    if pid not in _GUEST_JOBS:
+        return web.json_response({"status": "unknown"}, status=404)
+    q = PromptServer.instance.prompt_queue
+    try:
+        hist = q.get_history(prompt_id=pid) or {}
+    except Exception:
+        hist = {}
+    item = hist.get(pid)
+    if not item:
+        try:
+            running, pending = q.get_current_queue()
+        except Exception:
+            running, pending = [], []
+        if any(x[1] == pid for x in running):
+            return web.json_response({"status": "running"})
+        ahead = sorted(pending, key=lambda x: x[0])
+        pos = next((i for i, x in enumerate(ahead) if x[1] == pid), None)
+        if pos is not None:
+            return web.json_response({"status": "queued", "ahead": pos + len(running)})
+        return web.json_response({"status": "running"})
+    imgs = ((item.get("outputs") or {}).get("90") or {}).get("images") or []
+    if not imgs:
+        _GUEST_JOBS.pop(pid, None)
+        msg = ""
+        try:
+            for m in (item.get("status") or {}).get("messages") or []:
+                if m and m[0] == "execution_error":
+                    msg = str((m[1] or {}).get("exception_message") or "")[:200]
+        except Exception:
+            pass
+        return web.json_response({"status": "error", "error": msg or "생성 실패"})
+    im = imgs[0]
+    base = Path(folder_paths.get_temp_directory()).resolve()
+    f = (base / (im.get("subfolder") or "") / im.get("filename", "")).resolve()
+    if base not in f.parents or not f.is_file():
+        _GUEST_JOBS.pop(pid, None)
+        return web.json_response({"status": "error", "error": "결과 파일이 없습니다"})
+    data = f.read_bytes()
+    try:
+        f.unlink()
+    except Exception:
+        pass
+    _GUEST_JOBS.pop(pid, None)
+    try:
+        q.delete_history_item(pid)
+    except Exception:
+        pass
+    return web.Response(body=data, content_type="image/png", headers={"Cache-Control": "no-store"})
+
+
 print("[AnimaMobileUI] Loaded v3 (NAI-SORA + Dynamic Wildcards)! Open /mobile on your ComfyUI URL.")
