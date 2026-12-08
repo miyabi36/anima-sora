@@ -2686,6 +2686,31 @@ def _guest_quota_add(key: str, n: int) -> int:
         return q["used"][key]
 
 
+# ---------- 비밀번호 오답 제한: 한 IP(X-Guest-Id)당 하루(KST) 5번까지 ----------
+_GUEST_MAX_FAILS = 5
+
+
+def _guest_fails(key: str) -> int:
+    with _GUEST_LOCK:
+        return int(_guest_quota_load().setdefault("fails", {}).get(key, 0))
+
+
+def _guest_fail_add(key: str) -> int:
+    with _GUEST_LOCK:
+        q = _guest_quota_load()
+        f = q.setdefault("fails", {})
+        f[key] = int(f.get(key, 0)) + 1
+        n = f[key]
+    _guest_quota_add("_", 0)   # 파일에 저장 (재시작해도 유지)
+    return n
+
+
+def _guest_locked_response() -> web.Response:
+    return web.json_response({"ok": False, "locked": True,
+                              "error": f"비밀번호를 {_GUEST_MAX_FAILS}번 틀려서 오늘은 더 시도할 수 없어요. 내일(한국 시간 0시 이후) 다시 해 주세요"},
+                             status=429)
+
+
 def _guest_prune() -> None:
     now = time.time()
     for pid, job in list(_GUEST_JOBS.items()):
@@ -2833,10 +2858,12 @@ async def guest_admin_get(request: web.Request) -> web.Response:
     with _GUEST_LOCK:
         q = _guest_quota_load()
         used = dict(q["used"])
+        fails = dict(q.get("fails") or {})
     return web.json_response({
         "enabled": bool(s.get("enabled")), "password": s["password"], "model": s.get("model") or "",
         "model_effective": _guest_model(), "models": _guest_models(), "limit": _guest_limit(),
         "today": {"guests": len([v for v in used.values() if v > 0]), "images": sum(used.values())},
+        "locked": len([k for k, v in fails.items() if v >= _GUEST_MAX_FAILS]), "max_fails": _GUEST_MAX_FAILS,
     })
 
 
@@ -2861,6 +2888,10 @@ async def guest_admin_set(request: web.Request) -> web.Response:
             return web.json_response({"error": "한도는 1~1000 사이 숫자로 넣어 주세요"}, status=400)
     if body.get("reroll"):
         s["password"] = _guest_new_password()   # 토큰도 바뀌므로 들어와 있던 외부인은 바로 로그아웃
+    if body.get("unlock"):
+        with _GUEST_LOCK:
+            _guest_quota_load()["fails"] = {}
+        _guest_quota_add("_", 0)
     if body.get("reset_today"):
         with _GUEST_LOCK:
             _guest_quota_load()["used"].clear()
@@ -2884,14 +2915,30 @@ async def guest_login(request: web.Request) -> web.Response:
         body = await request.json()
     except Exception:
         body = {}
-    s = _guest_settings()
-    if not s.get("enabled"):
-        return web.json_response({"ok": False, "error": "외부인 공유가 꺼져 있어요"}, status=403)
-    pw = str(body.get("password") or "")
-    if not pw or not _hmac.compare_digest(pw, s["password"]):
+    # 로그인 창의 모든 시도(주인 비밀번호 포함)가 워커를 거쳐 여기로 온다.
+    # 주인 비밀번호가 맞았는지는 워커가 owner 로 알려 준다(Caddy 비밀번호를 아는 쪽만 이 API 에 닿음).
+    # X-Guest-Id 가 없으면 워커를 거치지 않은 호출(구버전 워커 등): IP 를 알 수 없으니 세지 않음
+    counted = bool(re.sub(r"[^0-9a-fA-F]", "", request.headers.get("X-Guest-Id", "")))
+    key = _guest_key(request)
+    if counted and _guest_fails(key) >= _GUEST_MAX_FAILS:
         await asyncio.sleep(1)
-        return web.json_response({"ok": False, "error": "비밀번호가 틀렸어요"}, status=403)
-    return web.json_response({"ok": True, "token": _guest_token()})
+        return _guest_locked_response()
+    if body.get("owner") is True:
+        return web.json_response({"ok": True, "owner": True})
+    s = _guest_settings()
+    pw = str(body.get("password") or "")
+    if s.get("enabled") and pw and _hmac.compare_digest(pw, s["password"]):
+        return web.json_response({"ok": True, "token": _guest_token()})
+    await asyncio.sleep(1)
+    if not counted:
+        return web.json_response({"ok": False, "error": "외부인 공유가 꺼져 있어요" if not s.get("enabled") else "비밀번호가 틀렸어요"}, status=403)
+    n = _guest_fail_add(key)
+    if n >= _GUEST_MAX_FAILS:
+        return _guest_locked_response()
+    left = _GUEST_MAX_FAILS - n
+    if not s.get("enabled"):
+        return web.json_response({"ok": False, "left": left, "error": f"외부인 공유가 꺼져 있어요 (오늘 남은 시도 {left}번)"}, status=403)
+    return web.json_response({"ok": False, "left": left, "error": f"비밀번호가 틀렸어요 (오늘 남은 시도 {left}번)"}, status=403)
 
 
 _GUEST_BLOCK_CATS = ["character", "pose", "outfit", "body", "expression", "background"]
