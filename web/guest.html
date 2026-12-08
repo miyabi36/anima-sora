@@ -25,7 +25,12 @@
   @media (min-width:600px) { .grid { grid-template-columns:repeat(3,1fr); } }
   .grid figure { margin:0; position:relative; background:var(--surface); border-radius:10px; overflow:hidden; aspect-ratio:768/1344; }
   .grid img { width:100%; height:100%; object-fit:cover; display:block; cursor:pointer; }
-  .grid .pending { display:grid; place-items:center; color:var(--muted); font-size:13px; height:100%; }
+  .grid .pending { display:grid; place-items:center; color:var(--muted); font-size:13px; height:100%; padding:10px; text-align:center; line-height:1.5; }
+  .grid figure.live img { filter:saturate(.9); }
+  .grid figure .cap { position:absolute; left:0; right:0; bottom:0; padding:6px 8px; font-size:12px; color:#fff; background:linear-gradient(transparent, rgba(0,0,0,.75)); }
+  .grid figure .bar { position:absolute; left:0; top:0; height:3px; background:var(--accent); transition:width .3s; }
+  .info { font-size:12px; color:var(--muted); background:var(--surface); border:1px solid var(--border); border-radius:10px; padding:8px 10px; line-height:1.55; }
+  .info b { color:var(--text); font-weight:600; }
   .empty { color:var(--muted); font-size:13px; text-align:center; padding:24px 0; }
   .viewer { position:fixed; inset:0; background:rgba(0,0,0,.92); display:none; flex-direction:column; z-index:10; }
   .viewer.on { display:flex; }
@@ -71,6 +76,7 @@ watermark, text, english text, signature, username, patreon username, patreon lo
 multiple views, letterboxed, thick borders, close up, distorted perspective,
 monochrome, greyscale, sepia, comic, western comics, (anime screenshot:0.65), cgi, overly rendered, high contrast, glossy, shiny skin, shiny clothes, oiled, </textarea>
   </div>
+  <div class="info" id="info">설정 불러오는 중…<br>처음 생성할 때는 모델을 불러오느라 1~2분 더 걸릴 수 있어요. 그다음부터는 빨라져요.</div>
   <button id="gen">생성하기</button>
   <div id="status"></div>
   <div class="results-head"><span>내가 만든 그림 (이 기기에만 저장)</span><button class="mini" id="clearAll">전체 지우기</button></div>
@@ -91,7 +97,8 @@ monochrome, greyscale, sepia, comic, western comics, (anime screenshot:0.65), cg
 // 결과 이미지는 서버에 남기지 않고 이 브라우저의 IndexedDB 에만 저장한다
 const DB_NAME = "anima_guest", STORE = "images", DRAFT = "anima_guest_draft_v1";
 const $ = id => document.getElementById(id);
-let db, pending = 0, viewing = null;
+let db, viewing = null;
+const pendingJobs = new Map();   // 작업 id -> { text, step, steps, preview(url) }
 
 function openDb() {
   return new Promise((res, rej) => {
@@ -112,7 +119,7 @@ async function render() {
   const items = (await tx("readonly", s => s.getAll())) || [];
   items.sort((a, b) => b.id - a.id);
   const grid = $("grid"); grid.innerHTML = "";
-  for (let i = 0; i < pending; i++) grid.insertAdjacentHTML("beforeend", `<figure><div class="pending">만드는 중…</div></figure>`);
+  for (const [id] of pendingJobs) { const fig = document.createElement("figure"); fig.dataset.job = id; grid.appendChild(fig); paintJob(id); }
   for (const it of items) {
     if (!urls.has(it.id)) urls.set(it.id, URL.createObjectURL(it.blob));
     const fig = document.createElement("figure");
@@ -120,7 +127,26 @@ async function render() {
     img.onclick = () => openViewer(it);
     fig.appendChild(img); grid.appendChild(fig);
   }
-  if (!items.length && !pending) grid.innerHTML = `<div class="empty" style="grid-column:1/-1">아직 만든 그림이 없어요</div>`;
+  if (!items.length && !pendingJobs.size) grid.innerHTML = `<div class="empty" style="grid-column:1/-1">아직 만든 그림이 없어요</div>`;
+}
+// 만드는 중인 칸: 미리보기가 오면 그림을, 아니면 상태 문구를 보여 준다 (칸을 새로 만들지 않고 고쳐서 깜빡임 없음)
+function paintJob(id) {
+  const job = pendingJobs.get(id), fig = document.querySelector(`#grid figure[data-job="${id}"]`);
+  if (!job || !fig) return;
+  if (job.preview) {
+    let img = fig.querySelector("img");
+    if (!img) { fig.innerHTML = ""; img = document.createElement("img"); fig.appendChild(img); fig.classList.add("live"); }
+    if (img.src !== job.preview) img.src = job.preview;
+  } else {
+    let p = fig.querySelector(".pending");
+    if (!p) { fig.innerHTML = ""; p = document.createElement("div"); p.className = "pending"; fig.appendChild(p); }
+    p.textContent = job.text || "만드는 중…";
+  }
+  let cap = fig.querySelector(".cap");
+  if (job.preview) { if (!cap) { cap = document.createElement("div"); cap.className = "cap"; fig.appendChild(cap); } cap.textContent = job.text || ""; }
+  let bar = fig.querySelector(".bar");
+  if (!bar) { bar = document.createElement("div"); bar.className = "bar"; fig.appendChild(bar); }
+  bar.style.width = job.steps ? `${Math.round(100 * job.step / job.steps)}%` : "0";
 }
 function openViewer(it) {
   viewing = it; $("viewImg").src = urls.get(it.id);
@@ -160,8 +186,11 @@ async function loadQuota() {
     const q = await r.json().catch(() => ({}));
     if (r.status === 401) { relogin(q.error); return; }
     showQuota(q.left, q.limit);
+    const g = q.settings;
+    if (g) $("info").innerHTML = `모델 <b>${escapeHtml(g.model || "-")}</b> · ${g.steps} steps · CFG ${g.cfg} · ${escapeHtml(g.sampler)} · ${escapeHtml(g.scheduler)} · ${g.width}×${g.height}<br>처음 생성할 때는 모델을 불러오느라 1~2분 더 걸릴 수 있어요. 그다음부터는 빨라져요.`;
   } catch (_) {}
 }
+function escapeHtml(t) { return String(t).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
 function setStatus(text, err) { const el = $("status"); el.textContent = text || ""; el.classList.toggle("err", !!err); }
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
@@ -178,26 +207,39 @@ async function generate() {
     if (!r.ok || !job.id) throw new Error(job.error || `HTTP ${r.status}`);
   } catch (e) { setStatus(e.message, true); if (!/다 썼어요/.test(e.message)) $("gen").disabled = false; return; }
   if (job.left > 0) $("gen").disabled = false;
-  pending++; render(); setStatus("대기 중…");
+  const job0 = { text: "대기 중…" }; pendingJobs.set(job.id, job0); render(); setStatus("대기 중…");
+  const started = Date.now(); let lastPreview = 0;
+  const upd = (text) => { job0.text = text; paintJob(job.id); setStatus(text); };
   try {
-    for (let i = 0; i < 400; i++) {
-      await sleep(1500);
+    for (let i = 0; i < 600; i++) {
+      await sleep(1000);
       const r = await fetch(`./mobile_api/guest/result/${encodeURIComponent(job.id)}`, { cache: "no-store" });
       if ((r.headers.get("Content-Type") || "").startsWith("image/")) {
         const blob = await r.blob();
         await tx("readwrite", s => s.add({ blob, positive, negative, seed: job.seed, at: Date.now() }));
-        setStatus("완료"); return;
+        setStatus(`완료 (${Math.round((Date.now() - started) / 1000)}초)`); return;
       }
       const st = await r.json().catch(() => ({}));
       if (r.status === 401) { relogin(st.error); return; }
-      if (st.status === "queued") setStatus(`대기 중… 앞에 ${st.ahead}개`);
-      else if (st.status === "running") setStatus("그리는 중…");
+      if (st.status === "queued") upd(`대기 중… 앞에 ${st.ahead}개`);
+      else if (st.status === "running") {
+        job0.step = st.step || 0; job0.steps = st.steps || 0;
+        if (st.preview && st.preview !== lastPreview) {
+          lastPreview = st.preview;
+          try {
+            const pr = await fetch(`./mobile_api/guest/preview/${encodeURIComponent(job.id)}`, { cache: "no-store" });
+            if (pr.status === 200) { const b = await pr.blob(); if (job0.preview) URL.revokeObjectURL(job0.preview); job0.preview = URL.createObjectURL(b); }
+          } catch (_) {}
+        }
+        const sec = Math.round((Date.now() - started) / 1000);
+        upd(st.steps ? `그리는 중… ${st.step}/${st.steps}` : `모델 준비 중… ${sec}초 (처음이면 1~2분 걸려요)`);
+      }
       else if (st.status === "error") throw new Error(st.error || "생성 실패");
       else if (st.status === "unknown") throw new Error("작업을 찾을 수 없어요 (서버가 다시 켜졌을 수 있어요)");
     }
     throw new Error("시간이 너무 오래 걸려요. 다시 시도해 주세요");
   } catch (e) { setStatus(e.message, true); }
-  finally { pending--; render(); loadQuota(); }
+  finally { if (job0.preview) URL.revokeObjectURL(job0.preview); pendingJobs.delete(job.id); render(); loadQuota(); }
 }
 $("gen").onclick = generate;
 

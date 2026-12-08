@@ -2689,6 +2689,7 @@ def _guest_prune() -> None:
     for pid, job in list(_GUEST_JOBS.items()):
         if now - job["t"] > 3600:
             _GUEST_JOBS.pop(pid, None)
+            _GUEST_LIVE.pop(pid, None)
 
 
 def _guest_pending_count() -> int:
@@ -2698,6 +2699,85 @@ def _guest_pending_count() -> int:
     except Exception:
         return 0
     return sum(1 for pid in _GUEST_JOBS if pid in ids)
+
+
+# ---------- 외부인 실시간 미리보기 ----------
+# 외부인 작업은 client_id "anima-guest" 로 등록한다. 그 이름의 웹소켓은 없으니 ComfyUI 가 보내려던
+# 진행률·미리보기를 send_sync 에서 가로채 메모리에 두고, 외부인 화면이 짧게 물어 가져간다.
+_GUEST_CLIENT = "anima-guest"
+_GUEST_LIVE: dict = {}          # prompt_id -> {"value", "max", "jpeg", "n"}
+
+
+def _guest_live_capture(event, data, sid) -> None:
+    if sid != _GUEST_CLIENT:
+        return
+    srv = PromptServer.instance
+    if event == "progress" and isinstance(data, dict):
+        pid = data.get("prompt_id") or getattr(srv, "last_prompt_id", None)
+        if pid in _GUEST_JOBS:
+            live = _GUEST_LIVE.setdefault(pid, {"n": 0})
+            live["value"], live["max"] = data.get("value"), data.get("max")
+        return
+    try:
+        from comfy_api.feature_flags import BinaryEventTypes as _BET  # noqa
+    except Exception:
+        _BET = None
+    try:
+        from server import BinaryEventTypes as _BET2
+    except Exception:
+        _BET2 = None
+    bet = _BET2 or _BET
+    if bet is None:
+        return
+    img_tuple, pid = None, None
+    if event == getattr(bet, "PREVIEW_IMAGE_WITH_METADATA", -1) and isinstance(data, tuple) and len(data) == 2:
+        img_tuple, meta = data
+        pid = (meta or {}).get("prompt_id")
+    elif event == getattr(bet, "UNENCODED_PREVIEW_IMAGE", -1):
+        img_tuple, pid = data, getattr(srv, "last_prompt_id", None)
+    if not img_tuple or pid not in _GUEST_JOBS:
+        return
+    try:
+        from PIL import ImageOps
+        img = ImageOps.contain(img_tuple[1].convert("RGB"), (512, 512))
+        buf = io.BytesIO()
+        img.save(buf, format="JPEG", quality=80)
+        live = _GUEST_LIVE.setdefault(pid, {"n": 0})
+        live["jpeg"] = buf.getvalue()
+        live["n"] = live.get("n", 0) + 1
+    except Exception:
+        pass
+
+
+def _guest_install_live_hook() -> None:
+    srv = PromptServer.instance
+    orig = getattr(srv, "send_sync", None)
+    if orig is None or getattr(orig, "_anima_guest_hook", False):
+        return
+
+    def send_sync(event, data, sid=None):
+        try:
+            _guest_live_capture(event, data, sid)
+        except Exception:
+            pass
+        return orig(event, data, sid)
+
+    send_sync._anima_guest_hook = True
+    srv.send_sync = send_sync
+
+
+try:
+    _guest_install_live_hook()
+except Exception as _exc:
+    print(f"[AnimaMobileUI] guest live preview hook failed: {_exc}")
+
+
+def _guest_gen_settings() -> dict:
+    unet = _guest_model()
+    turbo = bool(unet and re.search(r"turbo", unet, re.I))
+    w, h = _GUEST_SIZES["portrait"]
+    steps, cfg, sampler = (8, 1.0, "euler") if turbo else (28, 5.0, "er_sde")
+    return {"model": unet, "turbo": turbo, "steps": steps, "cfg": cfg, "sampler": sampler, "scheduler": "simple", "width": w, "height": h}
 
 
 # ---------- 주인용 관리 API (설정 탭) ----------
@@ -2810,7 +2890,10 @@ async def guest_quota(request: web.Request) -> web.Response:
         return _guest_denied()
     used = _guest_quota_used(_guest_key(request))
     lim = _guest_limit()
-    return web.json_response({"used": used, "limit": lim, "left": max(0, lim - used)})
+    g = _guest_gen_settings()
+    model = (g["model"] or "").rsplit("/", 1)[-1].replace(".safetensors", "")
+    return web.json_response({"used": used, "limit": lim, "left": max(0, lim - used),
+                              "settings": {**g, "model": model}})
 
 
 @routes.post("/mobile_api/guest/generate")
@@ -2824,12 +2907,13 @@ async def guest_generate(request: web.Request) -> web.Response:
         body = await request.json()
     except Exception:
         body = {}
-    unet = _guest_model()
+    g = _guest_gen_settings()
+    unet = g["model"]
     clip = _guest_pick("text_encoders", r"qwen") or _guest_pick("text_encoders", r".")
     vae = _guest_pick("vae", r"qwen_image") or _guest_pick("vae", r".")
     if not (unet and clip and vae):
         return web.json_response({"error": "모델이 준비되어 있지 않습니다"}, status=503)
-    turbo = bool(re.search(r"turbo", unet, re.I))
+    turbo = g["turbo"]
     pos = _guest_clean_prompt(body.get("positive"), turbo)
     neg = _guest_clean_prompt(body.get("negative"), False)
     if not pos:
@@ -2840,9 +2924,9 @@ async def guest_generate(request: web.Request) -> web.Response:
         return web.json_response({"error": f"오늘 만들 수 있는 {lim}장을 다 썼어요. 내일(한국 시간 0시 이후) 다시 와 주세요", "left": 0, "limit": lim}, status=429)
     if _guest_pending_count() >= _GUEST_MAX_PENDING:
         return web.json_response({"error": "지금 사용하는 사람이 많아요. 잠시 뒤에 다시 눌러 주세요"}, status=429)
-    w, h = _GUEST_SIZES.get(str(body.get("size") or "portrait"), _GUEST_SIZES["portrait"])
+    w, h = g["width"], g["height"]
     seed = random.randint(0, 2**48)
-    steps, cfg, sampler = (8, 1.0, "euler") if turbo else (28, 5.0, "er_sde")
+    steps, cfg, sampler = g["steps"], g["cfg"], g["sampler"]
     wf = {
         "1": {"class_type": "UNETLoader", "inputs": {"unet_name": unet, "weight_dtype": "default"}},
         "2": {"class_type": "CLIPLoader", "inputs": {"clip_name": clip, "type": "stable_diffusion", "device": "default"}},
@@ -2858,7 +2942,7 @@ async def guest_generate(request: web.Request) -> web.Response:
     port = getattr(PromptServer.instance, "port", None) or 8188
     try:
         async with aiohttp.ClientSession() as sess:
-            async with sess.post(f"http://127.0.0.1:{port}/prompt", json={"prompt": wf, "client_id": "anima-guest"}) as r:
+            async with sess.post(f"http://127.0.0.1:{port}/prompt", json={"prompt": wf, "client_id": _GUEST_CLIENT}) as r:
                 data = await r.json(content_type=None)
     except Exception as exc:
         return web.json_response({"error": f"등록 실패: {type(exc).__name__}"}, status=500)
@@ -2868,6 +2952,16 @@ async def guest_generate(request: web.Request) -> web.Response:
     _GUEST_JOBS[pid] = {"t": time.time(), "k": gkey}
     used = _guest_quota_add(gkey, 1)
     return web.json_response({"id": pid, "seed": seed, "width": w, "height": h, "left": max(0, lim - used), "limit": lim})
+
+
+@routes.get("/mobile_api/guest/preview/{pid}")
+async def guest_preview(request: web.Request) -> web.Response:
+    if not _guest_authorized(request):
+        return _guest_denied()
+    live = _GUEST_LIVE.get(request.match_info.get("pid", "")) or {}
+    if not live.get("jpeg"):
+        return web.Response(status=204)
+    return web.Response(body=live["jpeg"], content_type="image/jpeg", headers={"Cache-Control": "no-store"})
 
 
 @routes.get("/mobile_api/guest/result/{pid}")
@@ -2889,13 +2983,16 @@ async def guest_result(request: web.Request) -> web.StreamResponse:
         except Exception:
             running, pending = [], []
         if any(x[1] == pid for x in running):
-            return web.json_response({"status": "running"})
+            live = _GUEST_LIVE.get(pid) or {}
+            return web.json_response({"status": "running", "step": live.get("value"), "steps": live.get("max"), "preview": live.get("n", 0)})
         ahead = sorted(pending, key=lambda x: x[0])
         pos = next((i for i, x in enumerate(ahead) if x[1] == pid), None)
         if pos is not None:
             return web.json_response({"status": "queued", "ahead": pos + len(running)})
-        return web.json_response({"status": "running"})
+        live = _GUEST_LIVE.get(pid) or {}
+        return web.json_response({"status": "running", "step": live.get("value"), "steps": live.get("max"), "preview": live.get("n", 0)})
     imgs = ((item.get("outputs") or {}).get("90") or {}).get("images") or []
+    _GUEST_LIVE.pop(pid, None)
     if not imgs:
         job = _GUEST_JOBS.pop(pid, None)
         if job:
