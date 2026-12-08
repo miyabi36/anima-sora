@@ -2768,6 +2768,42 @@ async def guest_login(request: web.Request) -> web.Response:
     return web.json_response({"ok": True, "token": _guest_token()})
 
 
+_GUEST_BLOCK_CATS = ["character", "pose", "outfit", "body", "expression", "background"]
+
+
+@routes.get("/mobile_api/guest/blocks")
+async def guest_blocks(request: web.Request) -> web.Response:
+    """외부인 화면의 예시: 캐릭터·자세·의상·신체·표정·배경 블록의 이름·태그·UC 만 (프리셋·작가는 빼고)"""
+    if not _guest_authorized(request):
+        return _guest_denied()
+    try:
+        cats = (_load_presets() or {}).get("categories") or []
+    except Exception:
+        cats = []
+    by_id = {c.get("id"): c for c in cats if isinstance(c, dict)}
+    out = []
+    for cid in _GUEST_BLOCK_CATS:
+        c = by_id.get(cid)
+        if not c:
+            continue
+        blocks = [{"label": str(b.get("label") or "")[:60], "tags": str(b.get("tags") or "")[:600], "uc": str(b.get("uc") or "")[:400]}
+                  for b in (c.get("blocks") or []) if isinstance(b, dict) and b.get("tags")]
+        if blocks:
+            out.append({"id": cid, "name": str(c.get("name") or cid), "blocks": blocks})
+    return web.json_response({"categories": out}, headers={"Cache-Control": "private, max-age=300"})
+
+
+@routes.get("/mobile_api/guest/tags")
+async def guest_tags(request: web.Request) -> web.Response:
+    """외부인 화면의 단부루 태그 추천 (와일드카드 목록은 주지 않음)"""
+    if not _guest_authorized(request):
+        return _guest_denied()
+    q = request.rel_url.query.get("q", "").strip()[:60]
+    if len(q) < 2 or q.startswith("__"):
+        return web.json_response({"items": []})
+    return web.json_response({"items": await asyncio.to_thread(_search_tags, q, 15)})
+
+
 @routes.get("/mobile_api/guest/quota")
 async def guest_quota(request: web.Request) -> web.Response:
     if not _guest_authorized(request):

@@ -33,6 +33,20 @@
   .viewer .bar { display:flex; gap:8px; padding:12px 16px calc(12px + env(safe-area-inset-bottom)); }
   .viewer .bar button, .viewer .bar a { flex:1; padding:12px; background:var(--surface-2); color:var(--text); text-align:center; text-decoration:none; border-radius:12px; font-size:14px; }
   .viewer .bar .del { color:var(--danger); }
+  .ex { background:var(--surface); border:1px solid var(--border); border-radius:12px; padding:10px; }
+  .ex-cats, .ex-blocks { display:flex; gap:6px; overflow-x:auto; padding-bottom:2px; scrollbar-width:none; }
+  .ex-blocks { flex-wrap:wrap; overflow:visible; max-height:168px; overflow-y:auto; margin-top:8px; }
+  .ex-blocks:empty { display:none; }
+  .chip { flex:none; background:var(--surface-2); color:var(--text); border:1px solid var(--border); border-radius:999px; padding:7px 12px; font-size:13px; white-space:nowrap; }
+  .chip.on { background:var(--accent); border-color:var(--accent); color:#fff; }
+  .chip.added { border-color:#2ebd7c; }
+  .ex-hint { font-size:11px; color:var(--muted); margin-top:6px; }
+  .ac { position:fixed; z-index:20; background:var(--surface-2); border:1px solid var(--border); border-radius:10px; max-height:220px; overflow-y:auto; display:none; box-shadow:0 8px 24px rgba(0,0,0,.4); }
+  .ac.show { display:block; }
+  .ac div { display:flex; justify-content:space-between; gap:8px; padding:9px 12px; font-size:14px; border-bottom:1px solid var(--border); cursor:pointer; }
+  .ac div:last-child { border-bottom:0; }
+  .ac i { font-style:normal; color:var(--muted); font-size:12px; }
+  .ac .c1 { color:#e06c75; } .ac .c3 { color:#b57edc; } .ac .c4 { color:#3fb97c; } .ac .c5 { color:#d99b26; }
   .mini { background:var(--surface-2); color:var(--muted); padding:6px 10px; font-size:12px; border-radius:8px; }
 </style>
 </head>
@@ -41,11 +55,16 @@
   <header><b>Anima MUI</b><span id="quota">Turbo</span></header>
   <div>
     <label for="pos">프롬프트</label>
-    <textarea id="pos" rows="5" placeholder="그리고 싶은 것을 태그로 적어 주세요"></textarea>
+    <textarea id="pos" rows="5" placeholder="그리고 싶은 것을 태그로 적어 주세요 (두 글자부터 단부루 태그 추천)"></textarea>
+  </div>
+  <div class="ex" id="exBox" style="display:none">
+    <div class="ex-cats" id="exCats"></div>
+    <div class="ex-blocks" id="exBlocks"></div>
+    <div class="ex-hint">예시를 누르면 프롬프트에 붙고, 다시 누르면 빠져요</div>
   </div>
   <div>
     <label for="neg">제외할 것 (UC)</label>
-    <textarea id="neg" rows="3"></textarea>
+    <textarea id="neg" rows="3" placeholder="두 글자부터 단부루 태그 추천"></textarea>
   </div>
   <button id="gen">생성하기</button>
   <div id="status"></div>
@@ -53,6 +72,7 @@
   <div class="grid" id="grid"></div>
 </div>
 
+<div class="ac" id="ac"></div>
 <div class="viewer" id="viewer">
   <img id="viewImg" alt="" />
   <div class="bar">
@@ -176,12 +196,111 @@ async function generate() {
 }
 $("gen").onclick = generate;
 
-for (const id of ["pos", "neg"]) $(id).addEventListener("input", () => {
+function saveDraft() {
   try { localStorage.setItem(DRAFT, JSON.stringify({ pos: $("pos").value, neg: $("neg").value })); } catch (_) {}
-});
+}
+for (const id of ["pos", "neg"]) $(id).addEventListener("input", saveDraft);
 try { const d = JSON.parse(localStorage.getItem(DRAFT) || "null"); if (d) { $("pos").value = d.pos || ""; $("neg").value = d.neg || ""; } } catch (_) {}
 
 loadQuota();
+// ---------------- 예시 블록 (캐릭터·자세·의상·신체·표정·배경) ----------------
+let exCats = [], exCur = null;
+const splitTags = t => String(t || "").split(",").map(x => x.trim()).filter(Boolean);
+function hasAll(field, tags) { const have = new Set(splitTags($(field).value)); return tags.length && tags.every(t => have.has(t)); }
+function addTags(field, tags) {
+  const cur = splitTags($(field).value), have = new Set(cur);
+  for (const t of tags) if (!have.has(t)) { cur.push(t); have.add(t); }
+  $(field).value = cur.length ? cur.join(", ") + ", " : "";
+}
+function removeTags(field, tags) {
+  const drop = new Set(tags), cur = splitTags($(field).value).filter(t => !drop.has(t));
+  $(field).value = cur.length ? cur.join(", ") + ", " : "";
+}
+function renderExBlocks() {
+  const box = $("exBlocks"); box.innerHTML = "";
+  const cat = exCats.find(c => c.id === exCur); if (!cat) return;
+  for (const b of cat.blocks) {
+    const tags = splitTags(b.tags), uc = splitTags(b.uc);
+    const chip = document.createElement("button"); chip.className = "chip" + (hasAll("pos", tags) ? " added" : "");
+    chip.textContent = b.label || tags.slice(0, 3).join(", "); chip.title = b.tags;
+    chip.onclick = () => {
+      if (hasAll("pos", tags)) { removeTags("pos", tags); removeTags("neg", uc); }
+      else { addTags("pos", tags); if (uc.length) addTags("neg", uc); }
+      saveDraft(); renderExBlocks();
+    };
+    box.appendChild(chip);
+  }
+}
+function renderExCats() {
+  const box = $("exCats"); box.innerHTML = "";
+  for (const c of exCats) {
+    const chip = document.createElement("button"); chip.className = "chip" + (c.id === exCur ? " on" : "");
+    chip.textContent = c.name;
+    chip.onclick = () => { exCur = exCur === c.id ? null : c.id; renderExCats(); renderExBlocks(); };
+    box.appendChild(chip);
+  }
+}
+async function loadExamples() {
+  try {
+    const r = await fetch("./mobile_api/guest/blocks");
+    if (r.status === 401) return;
+    exCats = ((await r.json()).categories || []);
+    if (exCats.length) { $("exBox").style.display = ""; renderExCats(); }
+  } catch (_) {}
+}
+
+// ---------------- 단부루 태그 추천 ----------------
+let acEl = null, acTimer = null;
+function tokenRange(el) {
+  const pos = el.selectionStart || 0, v = el.value;
+  let start = pos; while (start > 0 && v[start - 1] !== "," && v[start - 1] !== "\n") start--;
+  while (start < pos && /\s/.test(v[start])) start++;
+  let end = pos; while (end < v.length && v[end] !== "," && v[end] !== "\n") end++;
+  return { start, end, q: v.slice(start, pos).trim().replace(/^[({\[]+/, "") };
+}
+function acHide() { $("ac").classList.remove("show"); $("ac").innerHTML = ""; }
+function fmtCount(n) { return !n ? "" : n >= 1e6 ? (n / 1e6).toFixed(1) + "M" : n >= 1e3 ? Math.round(n / 1e3) + "K" : String(n); }
+function acPick(el, tag) {
+  const { start, end } = tokenRange(el);
+  const ins = /^[_^><=]+$/.test(tag) ? tag : tag.replace(/_/g, " ").replace(/([()])/g, "\\$1");
+  const before = el.value.slice(0, start), after = el.value.slice(end).replace(/^\s*,?\s*/, "");
+  el.value = before + ins + ", " + after;
+  const np = (before + ins + ", ").length; el.setSelectionRange(np, np); el.focus();
+  acHide(); saveDraft(); renderExBlocks();
+}
+async function acRun(el) {
+  acEl = el;
+  const { q } = tokenRange(el);
+  if (q.length < 2) { acHide(); return; }
+  try {
+    const r = await fetch(`./mobile_api/guest/tags?q=${encodeURIComponent(q)}`);
+    const items = r.ok ? ((await r.json()).items || []) : [];
+    if (!items.length || acEl !== el) { acHide(); return; }
+    const box = $("ac"); box.innerHTML = "";
+    for (const it of items) {
+      const row = document.createElement("div");
+      const t = document.createElement("span"); t.textContent = it.tag.replace(/_/g, " "); t.className = "c" + it.category;
+      const c = document.createElement("i"); c.textContent = fmtCount(it.count);
+      row.append(t, c);
+      row.addEventListener("pointerdown", e => e.preventDefault());
+      row.addEventListener("click", () => acPick(el, it.tag));
+      box.appendChild(row);
+    }
+    const rect = el.getBoundingClientRect();
+    box.style.left = Math.max(10, rect.left) + "px"; box.style.width = Math.min(innerWidth - 20, rect.width) + "px";
+    if (innerHeight - rect.bottom < 230 && rect.top > 230) { box.style.top = "auto"; box.style.bottom = (innerHeight - rect.top + 6) + "px"; }
+    else { box.style.bottom = "auto"; box.style.top = (rect.bottom + 6) + "px"; }
+    box.classList.add("show");
+  } catch (_) { acHide(); }
+}
+for (const id of ["pos", "neg"]) {
+  $(id).addEventListener("input", () => { clearTimeout(acTimer); acTimer = setTimeout(() => acRun($(id)), 120); });
+  $(id).addEventListener("blur", () => setTimeout(acHide, 150));
+}
+$("pos").addEventListener("input", () => { clearTimeout(window._exT); window._exT = setTimeout(renderExBlocks, 300); });
+window.addEventListener("scroll", acHide, { passive: true });
+
+loadExamples();
 openDb().then(d => { db = d; render(); }).catch(() => setStatus("이 브라우저에서는 결과 저장을 쓸 수 없어요", true));
 </script>
 </body>
