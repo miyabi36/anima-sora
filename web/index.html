@@ -565,6 +565,9 @@
   #authBanner { display: none; position: sticky; top: 0; z-index: 60; background: #7a1f1f; color: #fff; padding: 8px 12px; font-size: 13px; text-align: center; }
   #authBanner.show { display: block; }
   #authBanner button { margin-left: 8px; padding: 3px 10px; border-radius: 12px; border: 1px solid rgba(255,255,255,.5); background: transparent; color: #fff; font-size: 12px; }
+  .wcup-opt { display: flex; gap: 8px; align-items: flex-start; font-size: 13px; padding: 6px 0; cursor: pointer; }
+  .wcup-opt input { margin-top: 3px; flex: none; }
+  .wcup-file { display: flex; gap: 6px; align-items: center; padding: 3px 0; }
   .pill-btn.cloud-off { color: var(--muted); text-decoration: line-through; }
   .fname-preview { font-family: var(--mono); font-size: 12px; color: var(--muted); margin-top: 8px; word-break: break-all; line-height: 1.5; }
   /* 되돌릴 수 없는 드문 동작(서버 완전 종료)은 평소에도 빨강 */
@@ -773,7 +776,7 @@ monochrome, greyscale, sepia, comic, western comics, (anime screenshot:0.65), cg
         <input type="file" id="wcUploadInput" accept=".yaml,.yml,.txt,.zip" multiple style="display:none" onchange="uploadWildcardFiles(event)" />
         <input type="file" id="wcLocalYamlInput" accept=".yaml,.yml" style="display:none" onchange="loadLocalYamlPreview(event)" />
         <div class="row-2" style="margin-bottom:6px">
-          <button class="mini-btn accent" style="padding:9px" onclick="document.getElementById('wcUploadInput').click()">서버 YAML 교체 + 재시작</button>
+          <button class="mini-btn accent" style="padding:9px" onclick="document.getElementById('wcUploadInput').click()">서버 YAML 올리기 (추가/교체)</button>
           <button class="mini-btn" style="padding:9px" onclick="document.getElementById('wcLocalYamlInput').click()">브라우저 즉시 불러오기</button>
         </div>
         <div class="wc-toolbar" style="margin-bottom:0">
@@ -1353,6 +1356,22 @@ monochrome, greyscale, sepia, comic, western comics, (anime screenshot:0.65), cg
 </div>
 
 <!-- Saved Sets Modal -->
+<div class="modal-bg" id="wcUpModal" onclick="if(event.target===this) closeWcUpload()">
+  <div class="modal">
+    <div class="card-title">와일드카드 파일 올리기</div>
+    <div id="wcUpNames" style="font-size:12px;color:var(--muted);margin-bottom:10px;word-break:break-all"></div>
+    <label class="wcup-opt"><input type="radio" name="wcUpMode" value="add" /> <span><b>추가만</b> · 기존 파일은 그대로, 같은 이름이 있으면 건너뜀</span></label>
+    <label class="wcup-opt"><input type="radio" name="wcUpMode" value="overwrite" checked /> <span><b>같은 이름만 교체</b> · 같은 이름은 덮어쓰고 나머지 기존 파일은 유지</span></label>
+    <label class="wcup-opt"><input type="radio" name="wcUpMode" value="pick" /> <span><b>골라서 교체</b> · 아래에서 체크한 기존 파일을 지우고 올림</span></label>
+    <div id="wcUpPick" style="display:none;max-height:26dvh;overflow-y:auto;margin:4px 0 8px 24px;font-size:12px"></div>
+    <label class="wcup-opt"><input type="radio" name="wcUpMode" value="all" /> <span><b>전체 교체</b> · 기존 파일을 모두 지우고 이 파일들로만 구성</span></label>
+    <label class="wcup-opt" style="margin-top:6px"><input type="checkbox" id="wcUpRestart" checked /> <span>올린 뒤 ComfyUI 재시작 (새 파일을 쓰려면 필요)</span></label>
+    <div style="display:flex;gap:8px;margin-top:12px">
+      <button class="mini-btn" style="flex:1;padding:10px" onclick="closeWcUpload()">취소</button>
+      <button class="mini-btn accent" style="flex:2;padding:10px" onclick="runWcUpload()">올리기</button>
+    </div>
+  </div>
+</div>
 <div class="modal-bg" id="setsModal" onclick="if(event.target===this) closeSavedSetsModal()">
   <div class="modal">
     <div class="card-title">블록 조합 프리셋 저장 / 불러오기</div>
@@ -5403,30 +5422,54 @@ document.addEventListener("keydown", (e) => {
   }
 });
 
+let wcUpFiles = [];
 async function uploadWildcardFiles(ev) {
   const files = ev.target.files;
   if (!files || !files.length) return;
-  const names = [...files].map(f => f.name).join(", ");
-  if (!confirm(`기존 wildcards 폴더 파일을 모두 삭제하고\n[${names}]로 교체한 뒤 ComfyUI를 재시작할까요?`)) {
-    ev.target.value = "";
-    return;
-  }
+  wcUpFiles = [...files];
+  ev.target.value = "";
+  document.getElementById("wcUpNames").textContent = "올릴 파일: " + wcUpFiles.map(f => f.name).join(", ");
+  const pick = document.getElementById("wcUpPick");
+  pick.innerHTML = "불러오는 중...";
+  document.getElementById("wcUpModal").classList.add("show");
+  try {
+    const d = await (await fetch(apiUrl("/mobile_api/wildcards/files"), { cache: "no-store" })).json();
+    const up = new Set(wcUpFiles.map(f => f.name));
+    pick.innerHTML = (d.files || []).map((f, i) =>
+      `<label class="wcup-file"><input type="checkbox" class="wcup-del" value="${escapeHtml(f.name)}" ${up.has(f.name) ? "checked" : ""} /> <span>${escapeHtml(f.name)} <span style="color:var(--muted)">(${Math.round(f.size / 1024)}KB)</span></span></label>`).join("") || "기존 파일이 없습니다";
+  } catch (_) { pick.textContent = "목록을 불러오지 못했습니다"; }
+}
+document.addEventListener("change", (e) => {
+  if (e.target && e.target.name === "wcUpMode") document.getElementById("wcUpPick").style.display = e.target.value === "pick" ? "block" : "none";
+});
+function closeWcUpload() { document.getElementById("wcUpModal").classList.remove("show"); wcUpFiles = []; }
+async function runWcUpload() {
+  const mode = (document.querySelector('input[name="wcUpMode"]:checked') || {}).value || "overwrite";
+  const del = mode === "pick" ? [...document.querySelectorAll(".wcup-del:checked")].map(x => x.value) : [];
+  const restart = document.getElementById("wcUpRestart").checked;
+  if (mode === "all" && !confirm("기존 wildcards 폴더의 파일을 모두 삭제하고 이 파일들로만 교체합니다. 계속할까요?")) return;
+  if (mode === "pick" && !del.length && !confirm("지울 파일을 아무것도 고르지 않았습니다. 그냥 추가/덮어쓰기로 올릴까요?")) return;
   const fd = new FormData();
-  fd.append("restart", "true");
-  for (const f of files) fd.append("file", f, f.name);
-
+  fd.append("restart", restart ? "true" : "false");
+  fd.append("mode", mode);
+  for (const n of del) fd.append("delete", n);
+  for (const f of wcUpFiles) fd.append("file", f, f.name);
+  document.getElementById("wcUpModal").classList.remove("show");
   setStatus("busy", "와일드카드 업로드 중");
   try {
     const res = await fetch(apiUrl("/mobile_api/wildcards/upload"), { method: "POST", body: fd });
     const data = await res.json();
     if (!res.ok || data.error) throw new Error(data.error || "업로드 실패");
-    toast("교체 완료 · ComfyUI 재시작 대기 중");
-    waitForRestartAndReload();
+    const bits = [`저장 ${data.saved.length}`];
+    if (data.skipped && data.skipped.length) bits.push(`건너뜀 ${data.skipped.length}`);
+    if (data.deleted && data.deleted.length) bits.push(`삭제 ${data.deleted.length}`);
+    if (data.restarting) { toast(bits.join(" · ") + " · ComfyUI 재시작 대기 중"); waitForRestartAndReload(); }
+    else { toast(bits.join(" · ") + " · 재시작하면 적용됩니다"); setStatus("ok", "연결됨"); loadWildcardData && loadWildcardData(); }
   } catch (e) {
     toast("업로드 오류: " + e.message);
     setStatus("err", "업로드 실패");
   }
-  ev.target.value = "";
+  wcUpFiles = [];
 }
 
 

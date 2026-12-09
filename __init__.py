@@ -947,13 +947,40 @@ async def get_wildcards_data(request: web.Request) -> web.Response:
     return web.json_response(_load_dynamic_wildcards())
 
 
+def _wc_list_files(wc_dir: Path) -> list[str]:
+    out = []
+    for p in sorted(wc_dir.rglob("*")):
+        if p.is_file() and not p.name.startswith("."):
+            out.append(p.relative_to(wc_dir).as_posix())
+    return out
+
+
+@routes.get("/mobile_api/wildcards/files")
+async def list_wildcard_files(request: web.Request) -> web.Response:
+    wc_dir = _get_dp_wildcards_dir()
+    files = []
+    for rel in _wc_list_files(wc_dir):
+        try:
+            files.append({"name": rel, "size": (wc_dir / rel).stat().st_size})
+        except Exception:
+            pass
+    return web.json_response({"files": files})
+
+
 @routes.post("/mobile_api/wildcards/upload")
 async def upload_wildcards(request: web.Request) -> web.Response:
-    """Delete all existing files in dynamicprompts/wildcards, save uploaded file(s), optionally restart ComfyUI."""
+    """업로드한 와일드카드 파일을 저장하고 (선택) ComfyUI 를 재시작한다.
+    mode:
+      add        기존 파일은 그대로 두고 새 파일만 추가 (같은 이름이 이미 있으면 건너뜀)
+      overwrite  기존 파일은 그대로 두고, 같은 이름만 덮어쓰고 나머지는 추가 (기본)
+      pick       delete 로 고른 기존 파일만 지우고 업로드한 파일 저장
+      all        wildcards 폴더를 전부 비운 뒤 업로드한 파일로 교체"""
     try:
         reader = await request.multipart()
         uploaded: list[tuple[str, bytes]] = []
         do_restart = True
+        mode = "overwrite"
+        to_delete: list[str] = []
 
         while True:
             part = await reader.next()
@@ -962,6 +989,10 @@ async def upload_wildcards(request: web.Request) -> web.Response:
             if part.name == "restart":
                 val = (await part.text()).strip().lower()
                 do_restart = val not in ("0", "false", "no")
+            elif part.name == "mode":
+                mode = (await part.text()).strip().lower()
+            elif part.name == "delete":
+                to_delete.append((await part.text()).strip())
             elif part.filename:
                 fname = Path(part.filename).name
                 if not fname:
@@ -969,40 +1000,56 @@ async def upload_wildcards(request: web.Request) -> web.Response:
                 data = await part.read(decode=False)
                 uploaded.append((fname, data))
 
+        if mode not in ("add", "overwrite", "pick", "all"):
+            return web.json_response({"error": "알 수 없는 모드입니다."}, status=400)
         if not uploaded:
             return web.json_response({"error": "업로드된 파일이 없습니다."}, status=400)
 
         wc_dir = _get_dp_wildcards_dir()
-        # 1. Delete existing files & subdirectories inside wildcards/
-        for child in list(wc_dir.iterdir()):
-            if child.is_dir():
-                shutil.rmtree(child, ignore_errors=True)
-            else:
-                child.unlink(missing_ok=True)
+        root = wc_dir.resolve()
+        deleted: list[str] = []
+        if mode == "all":
+            for child in list(wc_dir.iterdir()):
+                if child.is_dir():
+                    shutil.rmtree(child, ignore_errors=True)
+                else:
+                    child.unlink(missing_ok=True)
+                deleted.append(child.name)
+        elif mode == "pick":
+            for rel in to_delete:
+                t = (wc_dir / rel).resolve()
+                if root in t.parents and t.is_file():
+                    t.unlink(missing_ok=True)
+                    deleted.append(rel)
 
-        # 2. Save new uploaded files (extract if .zip)
         saved_names: list[str] = []
+        skipped: list[str] = []
+
+        def _put(rel: Path, data: bytes) -> None:
+            target = wc_dir / rel
+            if mode == "add" and target.exists():
+                skipped.append(rel.as_posix())
+                return
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+            saved_names.append(rel.as_posix())
+
         for fname, data in uploaded:
-            ext = Path(fname).suffix.lower()
-            if ext == ".zip":
+            if Path(fname).suffix.lower() == ".zip":
                 tmp_zip = wc_dir / f".tmp_{fname}"
                 tmp_zip.write_bytes(data)
-                with zipfile.ZipFile(tmp_zip, "r") as zf:
-                    for info in zf.infolist():
-                        if info.is_dir():
-                            continue
-                        safe_rel = Path(*[p for p in Path(info.filename).parts if p not in ("..", "/", "\\")])
-                        if not safe_rel.parts:
-                            continue
-                        target = wc_dir / safe_rel
-                        target.parent.mkdir(parents=True, exist_ok=True)
-                        target.write_bytes(zf.read(info))
-                        saved_names.append(safe_rel.as_posix())
-                tmp_zip.unlink(missing_ok=True)
+                try:
+                    with zipfile.ZipFile(tmp_zip, "r") as zf:
+                        for info in zf.infolist():
+                            if info.is_dir():
+                                continue
+                            parts = [x for x in Path(info.filename).parts if x not in ("..", "/", "\\")]
+                            if parts:
+                                _put(Path(*parts), zf.read(info))
+                finally:
+                    tmp_zip.unlink(missing_ok=True)
             else:
-                target = wc_dir / fname
-                target.write_bytes(data)
-                saved_names.append(fname)
+                _put(Path(fname), data)
 
         _sync_wildcards_to_gdrive()
 
@@ -1011,7 +1058,10 @@ async def upload_wildcards(request: web.Request) -> web.Response:
 
         return web.json_response({
             "status": "ok",
+            "mode": mode,
             "saved": saved_names,
+            "skipped": skipped,
+            "deleted": deleted,
             "restarting": do_restart,
             "dir": str(wc_dir),
         })
