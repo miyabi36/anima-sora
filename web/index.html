@@ -2747,6 +2747,22 @@ async function downloadLora() {
   }
 }
 
+// 선택한 LoRA를 새로고침해도 유지 (이 기기 브라우저에 저장)
+const LORA_LS = "anima_mui_loras_v1";
+let loraSaveOn = false;
+function saveLoras() {
+  if (!loraSaveOn) return;
+  try { localStorage.setItem(LORA_LS, JSON.stringify((state.loras || []).map(l => ({ name: l.name, strength: l.strength })))); } catch (_) {}
+}
+function restoreLoras() {
+  try {
+    const arr = JSON.parse(localStorage.getItem(LORA_LS) || "[]");
+    const have = new Set(state.models.loras || []);
+    if (Array.isArray(arr) && !(state.loras || []).length)
+      state.loras = arr.filter(l => l && typeof l.name === "string" && have.has(l.name) && isFinite(Number(l.strength))).map(l => ({ name: l.name, strength: Number(l.strength) }));
+  } catch (_) {}
+  loraSaveOn = true;
+}
 function renderLoras() {
   const boxes = ["loraList", "loraListQuick"].map(id => document.getElementById(id)).filter(Boolean);
   boxes.forEach(b => { b.innerHTML = ""; });
@@ -2764,11 +2780,13 @@ function renderLoras() {
     div.querySelector('[data-k="del"]').onclick = () => { state.loras.splice(idx, 1); renderLoras(); assemblePrompt(); };
     box.appendChild(div);
   });
+  saveLoras();
   try { assemblePrompt(); } catch (_) {}
 }
 // 같은 LoRA 칸이 블록 탭·설정 탭 두 곳에 있으니, 강도를 움직이면 다른 쪽 표시도 맞춘다
 function syncLoraStrength(idx, src) {
   const slot = state.loras[idx]; if (!slot) return;
+  saveLoras();
   for (const id of ["loraList", "loraListQuick"]) {
     const item = document.getElementById(id)?.querySelectorAll(".lora-item")[idx]; if (!item) continue;
     item.querySelector('[data-k="val"]').textContent = slot.strength.toFixed(2);
@@ -4608,7 +4626,7 @@ async function bootstrap() {
 
     try { const k = localStorage.getItem("anima_sora_civitai_key"); if (k) document.getElementById("loraCivitaiKey").value = k; } catch (_) {}
     applyBatchMax();
-    renderWizardSteps(); renderBlocks(); renderLoras(); assemblePrompt(); restoreDraftPrompts(); migrateInlineOnce(); autoGrowPrompt(); loadFnameSettings(); loadGeminiSettings(); updateRefButton(); assemblePrompt(); connectWebSocket(); syncEmptyFrame(); fillFreeBlockCats(); gauthRefresh(); raInit(); loadOptToggle();
+    restoreLoras(); renderWizardSteps(); renderBlocks(); renderLoras(); assemblePrompt(); restoreDraftPrompts(); migrateInlineOnce(); autoGrowPrompt(); loadFnameSettings(); loadGeminiSettings(); updateRefButton(); assemblePrompt(); connectWebSocket(); syncEmptyFrame(); fillFreeBlockCats(); gauthRefresh(); raInit(); loadOptToggle();
   } catch (e) {
     setStatus("err", "서버 연결 실패"); toast("초기화 실패");
   }
