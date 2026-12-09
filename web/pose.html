@@ -35,7 +35,9 @@ details{margin-bottom:8px}summary{color:var(--mu);cursor:pointer;padding:4px 0}
 #big .nav.l{left:0;border-radius:0 8px 8px 0}#big .nav.r{right:0;border-radius:8px 0 0 8px}
 #bigre{background:#4c8dff;color:#fff;border:0;border-radius:8px;padding:10px 18px;font-size:15px;font-weight:600;margin:4px 0}#bigre:disabled{background:#3a4258;color:#aab}
 #bign{color:#cfd3dd;font-size:12px;text-align:center;line-height:1.35}#bign b{display:block;color:#fff;font-size:20px}
-#bigp{max-width:96vw;max-height:30vh;overflow:auto;font-size:11px;color:#cfd3dd;white-space:pre-wrap;word-break:break-word;user-select:text;-webkit-user-select:text;padding:0 8px}
+#bigp{width:96vw;max-height:34vh;overflow:auto;font-size:11px;color:#cfd3dd;padding:0 8px;box-sizing:border-box}
+#bigp textarea{width:100%;min-height:74px;background:#0e1014;color:#cfd3dd;border:1px solid var(--bd);border-radius:6px;padding:6px;font:12px system-ui,"Malgun Gothic",sans-serif;box-sizing:border-box;resize:vertical}
+.lab{font-size:11px;color:var(--mu);margin-top:4px}
 </style></head><body>
 <div id="tabs"></div>
 <header>
@@ -66,7 +68,7 @@ details{margin-bottom:8px}summary{color:var(--mu);cursor:pointer;padding:4px 0}
  </div>
 </header>
 <div id="grid"></div>
-<div id="big" onclick="bigClick()"><button class="nav l" onclick="event.stopPropagation();zoomStep(-1)">‹</button><button class="nav r" onclick="event.stopPropagation();zoomStep(1)">›</button><div id="bign"></div><img id="bigimg"><button id="bigre" onclick="event.stopPropagation();zoomRegen()">이 사진 다시 생성</button><a id="biga" class="sub" style="color:#fff">길게 눌러 저장</a><div id="bigp" onclick="event.stopPropagation()"></div></div>
+<div id="big" onclick="bigClick()"><button class="nav l" onclick="event.stopPropagation();zoomStep(-1)">‹</button><button class="nav r" onclick="event.stopPropagation();zoomStep(1)">›</button><div id="bign"></div><img id="bigimg"><button id="bigre" onclick="event.stopPropagation();zoomRegen()">이 사진 다시 생성</button><a id="biga" class="sub" style="color:#fff">길게 눌러 저장</a><div id="bigp" onclick="event.stopPropagation()"><div class="lab">Positive (고치면 다음 생성부터 적용)</div><textarea id="bigpos" onchange="saveOv(zoomPid,'big')"></textarea><div class="lab">Negative</div><textarea id="bigneg" onchange="saveOv(zoomPid,'big')"></textarea><div class="t"><button class="sub" onclick="resetOv(zoomPid)">프롬프트 자동으로</button><span id="bigseed" class="lab"></span></div></div></div>
 <script>
 const BASE = location.pathname.replace(/\/pose\/?$/, "");
 const U = p => BASE + p;
@@ -107,7 +109,7 @@ const POSES = [
 ];
 const $ = id => document.getElementById(id);
 const newId = () => "c" + Math.random().toString(36).slice(2, 9);
-let info = {}, watching = false, shownPose = null, lastText = "";
+let info = {}, watching = false, shownPose = null, lastText = "", lastNeg = "", P = {sub:0, subTotal:0};
 // S: {active, cfg:{unet,lora,artist,ls,q,up}, chars:[{id,name,tags,st:{poseId:{status,url,file,seed,prompt,neg,err}}}]}
 let S = loadState();
 
@@ -170,7 +172,7 @@ async function init(){
   if(!info.rtx){ $("up").disabled = true; $("up").parentElement.style.opacity = .5; }
   ["name","tags","artist","unet","lora","ls","q","up"].forEach(i => {
     $(i).addEventListener("change", () => { saveState(); if(i === "name") $("name").value = cur().name; renderTabs(); });
-    $(i).addEventListener("input", () => showFull());
+    $(i).addEventListener("input", () => { showFull(); refreshOv(); });
   });
   renderAll();
   watchLoop();
@@ -203,18 +205,24 @@ function renderAll(){
 
 // ---------- 프롬프트 ----------
 const safeId = (n, fb) => (String(n || "").toLowerCase().replace(/[^a-z0-9_-]/g, "") || fb || "char");
-function promptText(pose){
-  return dedupeTags(["solo, 1girl", $("artist").value, $("tags").value, poseText(cur(), pose), STYLE].map(s => s.trim()).filter(Boolean).join(", "));
+function composed(ch, pose, tags){
+  return dedupeTags(["solo, 1girl", $("artist").value, tags === undefined ? ch.tags : tags, poseText(ch, pose), STYLE].map(s => s.trim()).filter(Boolean).join(", "));
 }
+function fullPrompt(ch, pose, tags){
+  const o = (ch.ov || {})[pose[0]] || {};
+  return {pos: o.pos || composed(ch, pose, tags), neg: o.neg || NEG, cp: !!o.pos, cn: !!o.neg};
+}
+function promptText(pose){ return fullPrompt(cur(), pose, $("tags").value).pos; }
 function showFull(pose){
   if(pose) shownPose = pose;
   const p = shownPose || POSES[0];
-  $("fullp").textContent = "[" + p[0] + " 포즈 기준]" + NL + "Positive:" + NL + promptText(p) + NL + NL + "Negative:" + NL + NEG;
+  const fp = fullPrompt(cur(), p, $("tags").value);
+  $("fullp").textContent = "[" + p[0] + " 포즈 기준" + ((fp.cp || fp.cn) ? ", 직접 수정됨" : "") + "]" + NL + "Positive:" + NL + fp.pos + NL + NL + "Negative:" + NL + fp.neg;
 }
 function buildWf(ch, pose, seed){
   const q = Math.max(1, Math.min(100, +$("q").value || 90));
-  const text = dedupeTags(["solo, 1girl", $("artist").value, ch.tags, poseText(ch, pose), STYLE].map(s => s.trim()).filter(Boolean).join(", "));
-  lastText = text;
+  const fp = fullPrompt(ch, pose), text = fp.pos, neg = fp.neg;
+  lastText = text; lastNeg = neg;
   const prefix = `chars/${safeId(ch.name)}/${pose[0]}`;
   const wf = {
     "1": {class_type:"UNETLoader", inputs:{unet_name:$("unet").value, weight_dtype:"default"}},
@@ -222,7 +230,7 @@ function buildWf(ch, pose, seed){
     "3": {class_type:"VAELoader", inputs:{vae_name:pick(info.vaes, /qwen_image/)}},
     "40": {class_type:"LoraLoaderModelOnly", inputs:{model:["1",0], lora_name:$("lora").value, strength_model:+$("ls").value || 1}},
     "10": {class_type:"CLIPTextEncode", inputs:{clip:["2",0], text}},
-    "11": {class_type:"CLIPTextEncode", inputs:{clip:["2",0], text:NEG}},
+    "11": {class_type:"CLIPTextEncode", inputs:{clip:["2",0], text:neg}},
     "12": {class_type:"EmptyLatentImage", inputs:{width:768, height:1344, batch_size:1}},
     "29": {class_type:"KSampler", inputs:{model:["40",0], positive:["10",0], negative:["11",0], latent_image:["12",0], seed, steps:8, cfg:1, sampler_name:"euler", scheduler:"simple", denoise:1}},
     "14": {class_type:"VAEDecode", inputs:{samples:["29",0], vae:["3",0]}},
@@ -233,7 +241,7 @@ function buildWf(ch, pose, seed){
     ref = ["16",0];
   }
   wf["30"] = info.animaSave
-    ? {class_type:"AnimaSaveImage", inputs:{images:ref, filename_prefix:prefix, format:"webp", quality:q, positive:text, negative:NEG,
+    ? {class_type:"AnimaSaveImage", inputs:{images:ref, filename_prefix:prefix, format:"webp", quality:q, positive:text, negative:neg,
         settings:`Steps: 8, Sampler: euler, Schedule type: simple, CFG scale: 1, Seed: ${seed}, Size: ${$("up").checked ? "1536x2688" : "768x1344"}, Model: ${$("unet").value}, LoRA: ${$("lora").value}`,
         add_counter:false, overwrite:true, keep_local:true, drive_stamp:false}}
     : {class_type:"SaveImage", inputs:{images:ref, filename_prefix:prefix}};
@@ -241,19 +249,19 @@ function buildWf(ch, pose, seed){
 }
 
 // ---------- 생성 큐 (ComfyUI 서버 큐에 제출 → 페이지를 나가도 계속 생성) ----------
-async function submit(ch, pid){
+async function submit(ch, pid, front){
   const pose = POSES.find(p => p[0] === pid), s = ch.st[pid];
   const seed = Math.floor(Math.random() * 1e14);
   const wf = buildWf(ch, pose, seed);
-  s.prompt = lastText; s.neg = NEG; s.err = ""; s.seed = seed;
+  s.prompt = lastText; s.neg = lastNeg; s.err = ""; s.seed = seed;
   if(ch.id === S.active) showFull(pose);
   try{
     const r = await fetch(U("/prompt"), {method:"POST", headers:{"Content-Type":"application/json"},
-      body: JSON.stringify({prompt: wf, client_id: "pose-" + Math.random().toString(36).slice(2)})});
+      body: JSON.stringify({prompt: wf, client_id: "pose-" + Math.random().toString(36).slice(2), front: !!front})});
     const d = await r.json();
     if(!r.ok || d.error) throw new Error(d.error?.message || JSON.stringify(d.node_errors || d).slice(0, 200));
     s.job = d.prompt_id; s.sentAt = Date.now(); s.status = "queued";
-  }catch(e){ s.status = "error"; s.err = e.message; s.job = null; }
+  }catch(e){ s.status = "error"; s.err = e.message; s.job = null; if(S.run) S.run.done++; }
   paint(ch.id, pid); persist();
 }
 async function watchLoop(){
@@ -273,111 +281,179 @@ async function watchLoop(){
         const im = e && e.outputs && e.outputs["30"] && e.outputs["30"].images && e.outputs["30"].images[0];
         if(im){
           s.url = U(`/mobile_api/pose/img?p=${encodeURIComponent((im.subfolder ? im.subfolder + "/" : "") + im.filename)}&t=${Date.now()}`);
-          s.file = im.filename; s.status = "done"; s.job = null;
+          s.file = im.filename; s.status = "done"; s.job = null; s.doneAt = Date.now();
         }else if(e && e.status && e.status.status_str === "error"){ s.status = "error"; s.err = "ComfyUI 오류"; s.job = null; }
         else if(Date.now() - (s.sentAt || 0) > 20000){ s.status = "error"; s.err = "작업이 사라짐 (서버 재시작?)"; s.job = null; }
         else continue;
-        paint(ch.id, pid); persist();
+        if(S.run) S.run.done++;
+        paint(ch.id, pid); persist(); showProg();
       }
-      const left = pend.filter(x => x[2].job).length;
-      $("msg").textContent = left ? `서버에서 생성 중 ${left}장 (페이지를 나가도 계속돼요)` : "";
+      showProg();
       await new Promise(r => setTimeout(r, 2000));
     }
-  }finally{ watching = false; $("msg").textContent = ""; persist(); }
+  }finally{
+    watching = false;
+    if(S.run && S.run.total){ $("msg").textContent = `생성 끝 ${Math.min(S.run.done, S.run.total)}/${S.run.total}장`; S.run = null; } else $("msg").textContent = "";
+    persist();
+  }
 }
 async function cancelJobs(ch){
   const ids = [];
   for(const pid in ch.st){ const s = ch.st[pid]; if(s.job && (s.status === "queued" || s.status === "running")){ ids.push(s.job); s.job = null; s.status = s.url ? "done" : "idle"; } }
   if(!ids.length) return;
+  if(S.run) S.run.total = Math.max(0, S.run.total - ids.length);
   try{ await fetch(U("/queue"), {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({delete:ids})}); }catch(_){}
 }
-async function enqueue(pids, chOverride){
-  if(!chOverride) saveState();
-  const ch = chOverride || cur();
-  for(const pid of pids){
-    const s = ch.st[pid];
-    if(s.status === "queued" || s.status === "running") continue;
-    s.status = "queued"; s.job = null; paint(ch.id, pid);
-    await submit(ch, pid);
-  }
-  watchLoop();
+function showProg(){
+  const r = S.run; let t = "";
+  if(P.subTotal) t += `제출 ${P.sub}/${P.subTotal} · `;
+  if(r && r.total) t += `생성 완료 ${r.done}/${r.total}장` + (r.done < r.total ? " (페이지를 나가도 계속돼요)" : "");
+  $("msg").textContent = t;
 }
+const anyPending = () => S.chars.some(c => Object.values(c.st).some(x => x.job && (x.status === "queued" || x.status === "running")));
+async function enqueueJobs(list, front){
+  saveState();
+  const fresh = !anyPending(), jobs = [];
+  for(const [ch, pid] of list){
+    const st = ch.st[pid];
+    if(st.status === "queued" || st.status === "running") continue;
+    st.status = "queued"; st.job = null; paint(ch.id, pid); jobs.push([ch, pid]);
+  }
+  if(!jobs.length){ $("msg").textContent = "새로 제출할 게 없어요"; return; }
+  if(fresh || !S.run) S.run = {total:0, done:0};
+  S.run.total += jobs.length;
+  P.sub = 0; P.subTotal = jobs.length; showProg();
+  let i = 0;
+  const worker = async () => { while(i < jobs.length){ const [ch, pid] = jobs[i++]; await submit(ch, pid, front); P.sub++; showProg(); } };
+  await Promise.all(Array.from({length: Math.min(6, jobs.length)}, worker));
+  P.subTotal = 0; showProg(); persist(); watchLoop();
+}
+const enqueue = (pids, ch) => { ch = ch || cur(); return enqueueJobs(pids.map(pid => [ch, pid])); };
 async function genEveryTab(){
   saveState();
   const tabs = S.chars.filter(c => (c.tags || "").trim()), skipped = S.chars.length - tabs.length;
   if(!tabs.length){ $("msg").textContent = "태그가 있는 탭이 없어요"; return; }
   const n = tabs.length * POSES.length;
   if(!confirm(`모든 탭(${tabs.map(c => c.name).join(", ")}) 전체 생성: 최대 ${n}장을 서버 큐에 제출해요.` + (skipped ? NL + `캐릭터 태그가 빈 탭 ${skipped}개는 건너뛰어요.` : ""))) return;
-  $("msg").textContent = "제출 중…";
-  for(const c of tabs) await enqueue(POSES.map(p => p[0]), c);
+  enqueueJobs(tabs.flatMap(c => POSES.map(p => [c, p[0]])));
 }
 const genAll = () => enqueue(POSES.map(p => p[0]));
 async function genMissing(){
   saveState();
-  const tabs = S.chars.filter(c => (c.tags || "").trim());
-  const todo = tabs.map(c => [c, POSES.map(p => p[0]).filter(id => !c.st[id].url && c.st[id].status !== "queued" && c.st[id].status !== "running")]).filter(x => x[1].length);
-  const n = todo.reduce((a, x) => a + x[1].length, 0);
-  if(!n){ $("msg").textContent = "미완성 포즈 없음"; return; }
-  if(!confirm(`사진이 없는 ${n}장만 생성해요 (${todo.map(x => x[0].name + " " + x[1].length + "장").join(", ")}).`)) return;
-  $("msg").textContent = "제출 중…";
-  for(const [c, ids] of todo) await enqueue(ids, c);
+  const list = [];
+  for(const c of S.chars){ if(!(c.tags || "").trim()) continue; for(const p of POSES){ const st = c.st[p[0]]; if(!st.url && st.status !== "queued" && st.status !== "running") list.push([c, p[0]]); } }
+  if(!list.length){ $("msg").textContent = "미완성 포즈 없음"; return; }
+  const per = {}; list.forEach(x => per[x[0].name] = (per[x[0].name] || 0) + 1);
+  if(!confirm(`사진이 없는 ${list.length}장만 생성해요 (${Object.keys(per).map(k => k + " " + per[k] + "장").join(", ")}).`)) return;
+  enqueueJobs(list);
 }
-const regen = pid => enqueue([pid]);
+const regen = pid => enqueueJobs([[cur(), pid]], true);
 async function stopQ(){
   const ids = []; let runIds = [];
   try{ const q = await jget("/queue"); runIds = (q.queue_running || []).map(x => x[1]); }catch(_){}
   for(const c of S.chars) for(const pid in c.st){ const s = c.st[pid]; if(s.job && (s.status === "queued" || s.status === "running") && !runIds.includes(s.job)){ ids.push(s.job); s.job = null; s.status = s.url ? "done" : "idle"; paint(c.id, pid); } }
   if(ids.length){ try{ await fetch(U("/queue"), {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({delete:ids})}); }catch(_){} }
+  if(S.run) S.run.total = Math.max(0, S.run.total - ids.length);
   persist(); $("msg").textContent = "대기 중이던 " + ids.length + "장 취소 (진행 중인 1장은 끝까지)";
 }
 
 // ---------- 화면 ----------
 function buildGrid(){
   const ch = cur();
-  $("grid").innerHTML = POSES.map((p, i) => `<div class="c">
+  $("grid").innerHTML = POSES.map((p, i) => `<div class="c" id="card_${p[0]}">
   <div class="im" id="im_${p[0]}" onclick="zoom('${p[0]}')">대기</div>
   <div class="t"><b>${String(i + 1).padStart(2, "0")} ${p[0]}</b></div>
   <div class="t"><span class="st" id="st_${p[0]}">${p[1]}</span><button onclick="regen('${p[0]}')">다시 생성</button></div>
   <details class="pp ed"><summary id="eds_${p[0]}">포즈 프롬프트 편집</summary>
    <textarea id="ed_${p[0]}" onchange="savePose('${p[0]}')"></textarea>
    <div class="t"><button class="sub" onclick="resetPose('${p[0]}')">기본값</button></div></details>
-  <details class="pp"><summary>최종 프롬프트</summary><div class="pt" id="pp_${p[0]}">아직 생성 전</div></details></div>`).join("");
+  <details class="pp ed"><summary id="ovs_${p[0]}">최종 프롬프트 (눌러서 보기·수정)</summary>
+   <div class="lab">Positive</div><textarea id="ovp_${p[0]}" onchange="saveOv('${p[0]}','card')"></textarea>
+   <div class="lab">Negative</div><textarea id="ovn_${p[0]}" onchange="saveOv('${p[0]}','card')"></textarea>
+   <div class="t"><button class="sub" onclick="resetOv('${p[0]}')">자동으로</button></div></details></div>`).join("");
   POSES.forEach(p => { paint(ch.id, p[0]); $("ed_" + p[0]).value = poseText(ch, p); markPose(p[0]); });
+  refreshOv(); applyOrder();
 }
+function clean1(v){ return v.split(NL).join(" ").replace(/ +/g, " ").trim(); }
+function refreshOv(){
+  const ch = cur(); if(!ch) return;
+  for(const p of POSES){
+    const fp = fullPrompt(ch, p, $("tags").value), pe = $("ovp_" + p[0]), ne = $("ovn_" + p[0]), sm = $("ovs_" + p[0]);
+    if(pe && document.activeElement !== pe) pe.value = fp.pos;
+    if(ne && document.activeElement !== ne) ne.value = fp.neg;
+    if(sm) sm.textContent = (fp.cp || fp.cn) ? "최종 프롬프트 (직접 수정됨)" : "최종 프롬프트 (눌러서 보기·수정)";
+  }
+  if(zoomPid && $("big").style.display === "flex") fillBig(false);
+}
+function fillBig(force){
+  const ch = cur(), pose = POSES.find(p => p[0] === zoomPid); if(!pose) return;
+  const fp = fullPrompt(ch, pose, $("tags").value), st = ch.st[zoomPid];
+  if(force || document.activeElement !== $("bigpos")) $("bigpos").value = fp.pos;
+  if(force || document.activeElement !== $("bigneg")) $("bigneg").value = fp.neg;
+  $("bigseed").textContent = st.seed != null ? "  이 사진 seed: " + st.seed : "";
+}
+function saveOv(pid, src){
+  const ch = cur(), pose = POSES.find(p => p[0] === pid); if(!pose) return;
+  const pe = src === "big" ? $("bigpos") : $("ovp_" + pid), ne = src === "big" ? $("bigneg") : $("ovn_" + pid);
+  const pos = clean1(pe.value), neg = clean1(ne.value), base = composed(ch, pose, $("tags").value), o = {};
+  if(pos && pos !== base) o.pos = pos;
+  if(neg && neg !== NEG) o.neg = neg;
+  ch.ov = ch.ov || {};
+  if(o.pos || o.neg) ch.ov[pid] = o; else delete ch.ov[pid];
+  persist(); refreshOv(); showFull(pose);
+}
+function resetOv(pid){
+  const ch = cur(), pose = POSES.find(p => p[0] === pid); if(!pose) return;
+  if(ch.ov) delete ch.ov[pid];
+  persist(); refreshOv(); if(zoomPid === pid) fillBig(true); showFull(pose);
+}
+function orderIds(ch){
+  const idx = {}; POSES.forEach((p, i) => idx[p[0]] = i);
+  return POSES.map(p => p[0]).sort((a, b) => {
+    const sa = ch.st[a], sb = ch.st[b], ga = sa.url ? 1 : 0, gb = sb.url ? 1 : 0;
+    if(ga !== gb) return gb - ga;
+    if(ga){ const d = (sb.doneAt || 0) - (sa.doneAt || 0); if(d) return d; }
+    return idx[a] - idx[b];
+  });
+}
+function applyOrder(){ const ch = cur(); if(!ch) return; orderIds(ch).forEach((id, i) => { const el = $("card_" + id); if(el) el.style.order = i; }); }
 function markPose(pid){ const ch = cur(), el = $("eds_" + pid); if(el) el.textContent = (ch.pp && ch.pp[pid]) ? "포즈 프롬프트 편집 (수정됨)" : "포즈 프롬프트 편집"; }
 function savePose(pid){
   const ch = cur(), pose = POSES.find(p => p[0] === pid);
   const v = $("ed_" + pid).value.split(NL).join(" ").replace(/ +/g, " ").trim();
   ch.pp = ch.pp || {};
   if(!v || v === pose[2]) delete ch.pp[pid]; else ch.pp[pid] = v;
-  $("ed_" + pid).value = poseText(ch, pose); persist(); markPose(pid); showFull(pose);
+  $("ed_" + pid).value = poseText(ch, pose); persist(); markPose(pid); showFull(pose); refreshOv();
 }
-function resetPose(pid){ const ch = cur(), pose = POSES.find(p => p[0] === pid); if(ch.pp) delete ch.pp[pid]; $("ed_" + pid).value = pose[2]; persist(); markPose(pid); showFull(pose); }
+function resetPose(pid){ const ch = cur(), pose = POSES.find(p => p[0] === pid); if(ch.pp) delete ch.pp[pid]; $("ed_" + pid).value = pose[2]; persist(); markPose(pid); showFull(pose); refreshOv(); }
 function paint(cid, pid){
   if(cid !== S.active) return;
   const s = byId(cid).st[pid], im = $("im_" + pid), t = $("st_" + pid);
   if(!im) return;
   if(s.status === "done" && im.dataset.u !== s.url){ im.dataset.u = s.url; im.innerHTML = `<img loading="lazy" src="${s.url}" onerror="this.parentNode.textContent='파일 없음 (Ani에서 지워짐)'">`; }
-  const pp = $("pp_" + pid); if(pp && s.prompt) pp.textContent = "Positive:" + NL + s.prompt + NL + NL + "Negative:" + NL + s.neg + NL + NL + "seed: " + (s.seed ?? "-");
   t.className = "st " + (s.status === "error" ? "err" : s.status === "running" ? "run" : "");
   t.textContent = s.status === "running" ? "생성 중…" : s.status === "queued" ? "대기열" : s.status === "error" ? s.err : s.status === "done" ? "seed " + s.seed : POSES.find(p => p[0] === pid)[1];
+  if(s.status === "done") applyOrder();
   if(pid === zoomPid && $("big").style.display === "flex") zoom(pid);
 }
 let zoomPid = null, swipedAt = 0, tx = 0, ty = 0;
-function doneIds(){ const ch = cur(); return POSES.map(p => p[0]).filter(id => ch.st[id].url); }
+function doneIds(){ const ch = cur(); return orderIds(ch).filter(id => ch.st[id].url); }
+let zoomKey = "";
 function zoomStep(d){
   const ids = doneIds(); if(ids.length < 2) return;
   let i = ids.indexOf(zoomPid); if(i < 0) i = 0;
   zoom(ids[(i + d + ids.length) % ids.length]);
 }
 function bigClick(){ if(Date.now() - swipedAt < 400) return; $("big").style.display = "none"; }
-$("big").addEventListener("touchstart", e => { const t = e.touches[0]; tx = t.clientX; ty = t.clientY; }, {passive:true});
+let swipeOk = true;
+$("big").addEventListener("touchstart", e => { const t = e.touches[0]; tx = t.clientX; ty = t.clientY; swipeOk = !e.target.closest("#bigp"); }, {passive:true});
 $("big").addEventListener("touchend", e => {
   const t = e.changedTouches[0], dx = t.clientX - tx, dy = t.clientY - ty;
-  if(Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.5){ swipedAt = Date.now(); zoomStep(dx < 0 ? 1 : -1); }
+  if(swipeOk && Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.5){ swipedAt = Date.now(); zoomStep(dx < 0 ? 1 : -1); }
 }, {passive:true});
 document.addEventListener("keydown", e => {
   if($("big").style.display !== "flex") return;
+  if(e.target && e.target.tagName === "TEXTAREA") return;
   if(e.key === "ArrowLeft") zoomStep(-1); else if(e.key === "ArrowRight") zoomStep(1); else if(e.key === "Escape") $("big").style.display = "none";
 });
 function zoomRegen(){ if(zoomPid) regen(zoomPid); }
@@ -387,7 +463,7 @@ function zoom(pid){
   const busy = s.status === "queued" || s.status === "running", b = $("bigre");
   b.disabled = busy; b.textContent = s.status === "running" ? "생성 중… (끝나면 바로 교체돼요)" : busy ? "대기 중… (끝나면 바로 교체돼요)" : "이 사진 다시 생성";
   $("bigimg").src = s.url; $("biga").href = s.url; $("biga").download = s.file || (pid + ".webp");
-  $("bigp").textContent = s.prompt ? "Positive:" + NL + s.prompt + NL + NL + "Negative:" + NL + s.neg + NL + NL + "seed: " + s.seed : "";
+  const key = pid + "|" + s.url; if(key !== zoomKey){ zoomKey = key; fillBig(true); }
   const ids = doneIds(), pi = POSES.findIndex(p => p[0] === pid), pz = POSES[pi];
   $("bign").innerHTML = `<b>${String(pi + 1).padStart(2, "0")} · ${esc(pz[0])} · ${esc(pz[1])}</b>${esc(cur().name)} · ${ids.indexOf(pid) + 1} / ${ids.length}` + (ids.length > 1 ? " (좌우로 넘기기)" : "");
   $("big").style.display = "flex";
