@@ -1089,10 +1089,13 @@ monochrome, greyscale, sepia, comic, western comics, (anime screenshot:0.65), cg
     <!-- TAB 3: RESULT & I2I -->
     <section class="tab-pane" id="tab-result">
       <div class="result-stage" id="resultStage">
-        <div class="empty-frame" id="emptyFrame"><span class="ef-size" id="efSize">768 × 1344</span><span class="ef-title">아직 생성된 이미지가 없습니다</span><span class="ef-hint">블록을 고르고 생성하기를 누르면 여기에 나타납니다</span></div>
+        <div class="empty-frame" id="emptyFrame" role="button" tabindex="0" style="cursor:pointer" onclick="pickResultUpload()"><span class="ef-size" id="efSize">768 × 1344</span><span class="ef-title">아직 생성된 이미지가 없습니다</span><span class="ef-hint">블록을 고르고 생성하기를 누르면 여기에 나타납니다<br><b style="color:var(--text)">이 칸을 누르면 사진을 올려 프롬프트·UC를 볼 수 있어요</b></span></div>
       </div>
 
+      <input type="file" id="resultUploadInput" accept="image/*" style="display:none" onchange="onResultUpload(event)" />
       <div class="action-row" id="resultActions" style="display:none">
+        <button onclick="openMetaModal()">프롬프트 · UC 보기</button>
+        <button onclick="pickResultUpload()">다른 사진 올리기</button>
         <button onclick="toggleBrushPanel()">브러시 인페인트 · 지우개</button>
         <button onclick="toggleBgPanel()">배경 지우기 · 입체 움짤</button>
         <button onclick="toggleSoraPanel()">SORA 자동 검열</button>
@@ -1362,6 +1365,20 @@ monochrome, greyscale, sepia, comic, western comics, (anime screenshot:0.65), cg
     <div style="display:flex;gap:8px;margin-top:12px">
       <button class="mini-btn" style="flex:1;padding:10px" onclick="closeWcUpload()">취소</button>
       <button class="mini-btn accent" style="flex:2;padding:10px" onclick="runWcUpload()">올리기</button>
+    </div>
+  </div>
+</div>
+<div class="modal-bg" id="metaModal" onclick="if(event.target===this) closeMetaModal()">
+  <div class="modal">
+    <div class="card-title">이 사진의 프롬프트 · UC</div>
+    <div id="metaFile" style="font-size:11px;color:var(--muted);margin-bottom:8px;word-break:break-all"></div>
+    <div class="prompt-bar-head" style="margin-bottom:4px"><span>프롬프트</span><button class="mini-btn" onclick="copyMeta('pos')">복사</button></div>
+    <textarea id="metaPos" readonly rows="6" style="width:100%"></textarea>
+    <div class="prompt-bar-head" style="margin:10px 0 4px"><span>UC (부정 프롬프트)</span><button class="mini-btn" onclick="copyMeta('neg')">복사</button></div>
+    <textarea id="metaNeg" readonly rows="4" style="width:100%"></textarea>
+    <div class="row-2" style="margin-top:12px">
+      <button class="mini-btn" style="padding:10px" onclick="closeMetaModal()">닫기</button>
+      <button class="mini-btn accent" style="padding:10px" onclick="metaToPromptBox()">프롬프트 칸으로 가져오기</button>
     </div>
   </div>
 </div>
@@ -3662,13 +3679,51 @@ function renderResult(imgInfo, url, fname) {
   document.getElementById("resultInfo").style.display = "block";
   const head = `${imgInfo.gdrive_name ? "[Google Drive] " : ""}파일: ${fname} | 시드: ${state.lastSeed ?? "-"}`;
   const metaEl = document.getElementById("resultMetaText");
+  state.lastMeta = null;
   metaEl.textContent = `${head} | 프롬프트: 이미지에서 읽는 중`;
   const entry = imgInfo.sessKey ? sessCache.get(imgInfo.sessKey) : null;
   (entry ? readPromptMeta(entry.blob) : Promise.resolve(null)).then((p) => {
     if (state.lastImageInfo && state.lastImageInfo.sessKey && state.lastImageInfo.sessKey !== imgInfo.sessKey) return;
     const sm = splitMeta(p);
+    state.lastMeta = { pos: sm.pos, neg: sm.neg, name: fname };
     metaEl.textContent = `${head} | 프롬프트: ${sm.pos || "(이미지에 저장된 프롬프트 없음)"}${sm.neg ? `\n\nUC: ${sm.neg}` : ""}`;
   }).catch(() => { metaEl.textContent = `${head} | 프롬프트: (읽기 실패)`; });
+}
+
+/* 결과 칸에서 사진 올리기 / 프롬프트·UC 보기 */
+function pickResultUpload() { const i = document.getElementById("resultUploadInput"); i.value = ""; i.click(); }
+async function onResultUpload(ev) {
+  const f = ev.target.files && ev.target.files[0];
+  if (!f) return;
+  if (!f.type.startsWith("image/")) { toast("이미지 파일을 골라 주세요"); return; }
+  try { await showBlobResult(f, f.name); toast("사진을 올렸습니다 · '프롬프트 · UC 보기'로 확인하세요"); }
+  catch (e) { toast("올리기 실패: " + e.message); }
+}
+function openMetaModal() {
+  const m = state.lastMeta;
+  if (!m) { toast("프롬프트를 아직 읽는 중이거나 읽지 못했습니다"); return; }
+  document.getElementById("metaFile").textContent = m.name || "";
+  document.getElementById("metaPos").value = m.pos || "(이미지에 저장된 프롬프트 없음)";
+  document.getElementById("metaNeg").value = m.neg || "(UC 없음)";
+  document.getElementById("metaModal").classList.add("show");
+}
+function closeMetaModal() { document.getElementById("metaModal").classList.remove("show"); }
+async function copyMeta(which) {
+  const m = state.lastMeta || {};
+  const t = which === "neg" ? m.neg : m.pos;
+  if (!t) { toast("복사할 내용이 없습니다"); return; }
+  try { await navigator.clipboard.writeText(t); toast("복사했습니다"); }
+  catch (_) { const el = document.getElementById(which === "neg" ? "metaNeg" : "metaPos"); el.select(); document.execCommand("copy"); toast("복사했습니다"); }
+}
+function metaToPromptBox() {
+  const m = state.lastMeta;
+  if (!m || !m.pos) { toast("가져올 프롬프트가 없습니다"); return; }
+  if (!confirm("지금 프롬프트 칸의 내용을 이 사진의 프롬프트로 바꿀까요?")) return;
+  document.getElementById("freePositive").value = m.pos;
+  if (m.neg) document.getElementById("negativePrompt").value = m.neg;
+  afterInlineChange(); assemblePrompt();
+  closeMetaModal(); switchTab("blocks");
+  toast("프롬프트 칸에 넣었습니다");
 }
 
 /* 저장된 메타 문자열을 긍정 / 부정(UC)으로 나눈다 ("…\nNegative prompt: …" 형식) */
