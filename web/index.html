@@ -786,9 +786,9 @@ monochrome, greyscale, sepia, comic, western comics, (anime screenshot:0.65), cg
       <!-- 2. Editable Default Prompt + Live Expansion Preview -->
       <div class="card">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;gap:6px;flex-wrap:wrap">
-          <span class="card-title" style="margin:0">와일드카드 프롬프트 (직접 입력 · 기본값 저장)</span>
+          <span class="card-title" style="margin:0">와일드카드 프롬프트 (직접 입력)</span>
           <div style="display:flex;gap:4px">
-            <button class="mini-btn accent" onclick="saveUserDefaultPrompt()">기본값 저장</button>
+            <button class="mini-btn accent" onclick="sendWcToBlocks()">프롬프트로 전달</button>
             <button class="mini-btn" onclick="loadUserDefaultPrompt(true)">불러오기</button>
             <button class="mini-btn" onclick="clearWcBuilder()">비우기</button>
           </div>
@@ -818,10 +818,6 @@ monochrome, greyscale, sepia, comic, western comics, (anime screenshot:0.65), cg
         </div>
         <div id="wcBatchBox" style="display:none;margin-bottom:8px;max-height:200px;overflow-y:auto;flex-direction:column;gap:5px"></div>
 
-        <div class="row-2" style="margin-bottom:6px">
-          <button class="mini-btn accent" style="padding:9px" onclick="generateFromWc(false)">와일드카드로 바로 생성</button>
-          <button class="mini-btn" style="padding:9px" onclick="generateFromWc(true)">확장 결과로 바로 생성</button>
-        </div>
         <div class="row-2">
           <button class="mini-btn" style="padding:7px" onclick="copyWcOut('wcTemplateOut')">템플릿 복사</button>
           <button class="mini-btn" style="padding:7px" onclick="copyWcOut('wcExpandedOut')">확장 결과 복사</button>
@@ -1279,7 +1275,7 @@ monochrome, greyscale, sepia, comic, western comics, (anime screenshot:0.65), cg
     <nav class="tabs">
       <button class="active" data-tab="blocks" onclick="switchTab('blocks', this)">
         <svg class="ico ico-nav" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
-        <span>블록</span>
+        <span>생성</span>
       </button>
       <button data-tab="wildcards" onclick="switchTab('wildcards', this)">
         <svg class="ico ico-nav" viewBox="0 0 24 24"><path d="M16 3h5v5"/><path d="M4 20L21 3"/><path d="M21 16v5h-5"/><path d="M15 15l6 6"/><path d="M4 4l5 5"/></svg>
@@ -5513,7 +5509,7 @@ function sendWcToBlocks() {
   assemblePrompt();
   saveDraftPrompts();
   switchTab("blocks");
-  toast("프롬프트 탭의 직접 입력 칸으로 보냈습니다.");
+  toast("생성 탭의 프롬프트 칸으로 보냈습니다. 거기서 고칠 수 있어요");
 }
 
 async function generateFromWc(useExpanded) {
