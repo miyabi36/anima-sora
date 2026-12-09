@@ -2747,7 +2747,7 @@ function renderRatioPickers() {
 function updateGenSum() {
   const el = document.getElementById("genQuickSum"); if (!el) return;
   const c = ratioCur(), m = (document.getElementById("selUnet")?.value || "-").replace(/\.safetensors$/, "");
-  el.innerHTML = `<b>${escapeHtml(m)}</b> · ${c.w}×${c.h}${c.ratio ? ` (${c.ratio})` : ""}<span style="color:var(--muted)"> · 눌러서 바꾸기</span>`;
+  el.innerHTML = `<b>${escapeHtml(m)}</b> · ${c.w}×${c.h}${c.ratio ? ` (${c.ratio})` : ""}`;
 }
 function copyAssembledPrompt() {
   navigator.clipboard?.writeText(assemblePrompt().positive).then(() => toast("프롬프트 복사됨")).catch(() => toast("복사 실패"));
