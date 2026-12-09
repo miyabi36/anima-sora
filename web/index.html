@@ -4324,6 +4324,7 @@ async function runSoraInpaint() {
 const DRAFT_LS = "anima_sora_prompt_draft_v1";
 const DRAFT_FIELDS = ["freePositive", "negativePrompt", "refTagsBox", "wcExtraPrefix", "wcExtraSuffix"];
 let draftTimer = null;
+let draftRestored = false;   // 복원 끝나기 전에 빈 칸으로 덮어쓰지 않도록
 function saveDraftPrompts() {
   try {
     const d = {};
@@ -4334,6 +4335,7 @@ function saveDraftPrompts() {
 function restoreDraftPrompts() {
   let d = null;
   try { d = JSON.parse(localStorage.getItem(DRAFT_LS) || "null"); } catch (_) {}
+  draftRestored = true;
   if (!d) return;
   for (const id of DRAFT_FIELDS) {
     const el = document.getElementById(id);
@@ -4353,6 +4355,20 @@ document.addEventListener("input", (e) => {
     clearTimeout(draftTimer); draftTimer = setTimeout(saveDraftPrompts, 400);
   }
 });
+// 자동완성·붙여넣기·버튼처럼 코드가 칸 값을 바꾸면 input 이벤트가 없어 저장이 빠졌다.
+// 값이 바뀐 걸 1초마다 확인해 저장하고, 새로고침·탭 전환 직전에도 한 번 더 저장한다
+let draftLastJson = "";
+function saveDraftIfChanged() {
+  try {
+    const d = {};
+    for (const id of DRAFT_FIELDS) { const el = document.getElementById(id); if (el) d[id] = el.value; }
+    const j = JSON.stringify(d);
+    if (j !== draftLastJson) { draftLastJson = j; localStorage.setItem(DRAFT_LS, j); }
+  } catch (_) {}
+}
+setInterval(() => { if (draftRestored) saveDraftIfChanged(); }, 1000);
+window.addEventListener("pagehide", () => { if (draftRestored) { saveDraftIfChanged(); saveInlineMap(); } });
+document.addEventListener("visibilitychange", () => { if (document.hidden && draftRestored) { saveDraftIfChanged(); saveInlineMap(); } });
 
 /* ===== Gemini 설정 (API 키는 이 기기 브라우저에만 저장) ===== */
 const GEMINI_LS = "anima_sora_gemini_v1";
