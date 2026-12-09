@@ -2136,6 +2136,7 @@ async def get_bootstrap(request: web.Request) -> web.Response:
         "schedulers": schedulers,
         "capabilities": {
             "dp_random": "DPRandomGenerator" in nodes.NODE_CLASS_MAPPINGS,
+            "regex_replace": "RegexReplace" in nodes.NODE_CLASS_MAPPINGS,
             "rtx_upscale": rtx_info["installed"],
             "rtx_is_v3_combo": rtx_info["is_v3_combo"],
             "color_match": "ColorMatch" in nodes.NODE_CLASS_MAPPINGS,
@@ -2639,6 +2640,96 @@ def _guest_clean_prompt(text: str, strip_quality: bool) -> str:
     return ", ".join(t for t in parts if t and not _GUEST_QUALITY_RE.match(t))
 
 
+# ---------- 다이나믹 프롬프트 문법 (외부인용: 와일드카드 __x__ 는 쓰지 않음) ----------
+#   {a|b|c}            하나를 무작위로
+#   {2::a|1::b}        가중치(숫자::) 로 확률 조절
+#   {2$$a|b|c}         2개를 골라 ", " 로 이음   {1-3$$a|b|c}  1~3개
+#   {2$$ and $$a|b|c}  이음 글자 지정
+#   중첩 가능: {red|{blue|green}} hair
+_GUEST_DP_MULTI = re.compile(r"^\s*(\d+)(?:\s*-\s*(\d+))?\s*\$\$(?:(.*?)\$\$)?(.*)$", re.S)
+_GUEST_DP_WEIGHT = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*::(.*)$", re.S)
+
+
+def _guest_dp_split(inner: str) -> list[str]:
+    out, depth, cur = [], 0, []
+    for ch in inner:
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+        if ch == "|" and depth == 0:
+            out.append("".join(cur)); cur = []
+        else:
+            cur.append(ch)
+    out.append("".join(cur))
+    return out
+
+
+def _guest_dp_expand(text: str, rng, depth: int = 0) -> str:
+    if depth > 8 or "{" not in text:
+        return text
+    out, i, n = [], 0, len(text)
+    while i < n:
+        ch = text[i]
+        if ch != "{":
+            out.append(ch); i += 1; continue
+        d, j = 0, i
+        while j < n:
+            if text[j] == "{":
+                d += 1
+            elif text[j] == "}":
+                d -= 1
+                if d == 0:
+                    break
+            j += 1
+        if j >= n:                      # 닫히지 않은 { 는 글자 그대로
+            out.append(text[i:]); break
+        inner = text[i + 1:j]
+        sep, lo, hi = ", ", 1, 1
+        m = _GUEST_DP_MULTI.match(inner)
+        if m:
+            lo = int(m.group(1)); hi = int(m.group(2) or lo)
+            if m.group(3) is not None:
+                sep = m.group(3)
+            inner = m.group(4)
+        opts = []
+        for o in _guest_dp_split(inner):
+            w = 1.0
+            wm = _GUEST_DP_WEIGHT.match(o)
+            if wm:
+                w, o = float(wm.group(1)), wm.group(2)
+            opts.append((max(w, 0.0), o))
+        hi = min(max(lo, hi), len(opts), 20); lo = min(lo, hi)
+        k = rng.randint(lo, hi) if hi >= lo else 1
+        picked = []
+        pool = list(opts)
+        for _ in range(max(k, 0)):
+            if not pool:
+                break
+            tot = sum(w for w, _ in pool)
+            if tot <= 0:
+                idx = rng.randrange(len(pool))
+            else:
+                r, acc, idx = rng.random() * tot, 0.0, len(pool) - 1
+                for t, (w, _) in enumerate(pool):
+                    acc += w
+                    if r <= acc:
+                        idx = t; break
+            picked.append(pool.pop(idx)[1])
+        out.append(sep.join(_guest_dp_expand(o.strip(), rng, depth + 1) for o in picked if o.strip()))
+        i = j + 1
+        if sum(len(x) for x in out) > 6000:
+            break
+    res = "".join(out)
+    return res
+
+
+def _guest_dynamic(text: str, rng) -> str:
+    t = _guest_dp_expand(str(text or "")[:2000], rng)
+    t = re.sub(r"(\s*,){2,}\s*", ", ", t)           # 빈 칸이 남아 ", ," 가 되는 것 정리
+    return re.sub(r"^[\s,]+|[\s,]+$", "", t)
+
+
 def _guest_today() -> str:
     return time.strftime("%Y-%m-%d", time.gmtime(time.time() + 9 * 3600))
 
@@ -3009,8 +3100,9 @@ async def guest_generate(request: web.Request) -> web.Response:
     if not (unet and clip and vae):
         return web.json_response({"error": "모델이 준비되어 있지 않습니다"}, status=503)
     turbo = g["turbo"]
-    pos = _guest_clean_prompt(body.get("positive"), turbo)
-    neg = _guest_clean_prompt(body.get("negative"), False)
+    seed_for_dp = random.Random()
+    pos = _guest_clean_prompt(_guest_dynamic(body.get("positive"), seed_for_dp), turbo)
+    neg = _guest_clean_prompt(_guest_dynamic(body.get("negative"), seed_for_dp), False)
     if not pos:
         return web.json_response({"error": "프롬프트를 입력하세요"}, status=400)
     gkey = _guest_key(request)
@@ -3046,7 +3138,7 @@ async def guest_generate(request: web.Request) -> web.Response:
         return web.json_response({"error": "생성 요청이 거절되었습니다"}, status=500)
     _GUEST_JOBS[pid] = {"t": time.time(), "k": gkey}
     used = _guest_quota_add(gkey, 1)
-    return web.json_response({"id": pid, "seed": seed, "width": w, "height": h, "steps": steps, "cfg": cfg,
+    return web.json_response({"id": pid, "positive_used": pos, "seed": seed, "width": w, "height": h, "steps": steps, "cfg": cfg,
                               "sampler": sampler, "scheduler": scheduler, "left": max(0, lim - used), "limit": lim})
 
 

@@ -691,6 +691,12 @@ monochrome, greyscale, sepia, comic, western comics, (anime screenshot:0.65), cg
         </details>
       </div>
 
+      <!-- 모델 빠른 선택: LoRA 칸 바로 위. 설정 탭의 UNet 선택과 같은 값을 씀 -->
+      <div class="card" id="modelQuickCard">
+        <label class="field" style="margin:0"><span>모델 (바꾸면 생성 파라미터가 기본값으로 돌아갑니다)</span>
+          <select id="selUnetQuick" onchange="quickUnetChange(this.value)"></select></label>
+      </div>
+
       <!-- LoRA 빠른 선택: 프롬프트 칸과 블록(프리셋) 목록 사이. 설정 탭의 LoRA 목록과 같은 상태를 씀 -->
       <div class="card" id="loraQuickCard">
         <div class="prompt-bar-head" style="margin-bottom:6px">
@@ -1962,23 +1968,31 @@ function updateTurboNote(removed) {
   const strip = document.getElementById("optTurboStrip")?.checked !== false;
   el.textContent = `Turbo 모드 · 8 steps · CFG 1 · euler · simple · shift 3(기본) 고정${strip ? ` · 품질 태그 자동 제외${removed ? ` (${removed}개)` : ""}` : ""}`;
 }
-function onUnetChange() {
-  const get = id => document.getElementById(id);
-  if (isTurbo()) {
-    if (!state.preTurbo) state.preTurbo = { steps: get("inpSteps").value, cfg: get("inpCfg").value, sampler: get("selSampler").value, scheduler: get("selScheduler").value };
-    state.turboApplied = true;
-    get("inpSteps").value = 8; get("inpCfg").value = 1;
-    const pick = (id, v) => { const el = get(id); if ([...el.options].some(o => o.value === v)) el.value = v; };
-    pick("selSampler", "euler"); pick("selScheduler", "simple");
-    toast("Turbo 모델: 8 steps · CFG 1 · euler · simple로 맞췄습니다");
-  } else if (state.preTurbo || state.turboApplied) {
-    // 직전에 Turbo였다면 이전 값으로, 처음부터 Turbo였다면 일반 모델 기본값(28 · 5 · er_sde · simple)으로
-    const p = state.preTurbo || { steps: 28, cfg: 5, sampler: "er_sde", scheduler: "simple" }; state.preTurbo = null; state.turboApplied = false;
-    get("inpSteps").value = p.steps; get("inpCfg").value = p.cfg;
-    const pick = (id, v) => { const el = get(id); if ([...el.options].some(o => o.value === v)) el.value = v; };
-    pick("selSampler", p.sampler); pick("selScheduler", p.scheduler);
-    toast("이전 샘플링 설정으로 되돌렸습니다");
+function modelDefaults() {
+  return isTurbo()
+    ? { steps: 8, cfg: 1, sampler: "euler", scheduler: "simple", w: 768, h: 1344 }
+    : { steps: 28, cfg: 5, sampler: "er_sde", scheduler: "simple", w: 768, h: 1344 };
+}
+function syncUnetQuick() {
+  const src = document.getElementById("selUnet"), q = document.getElementById("selUnetQuick");
+  if (!src || !q) return;
+  if (q.options.length !== src.options.length || [...src.options].some((o, i) => q.options[i].value !== o.value)) {
+    q.innerHTML = ""; for (const o of src.options) { const n = document.createElement("option"); n.value = o.value; n.textContent = o.textContent; q.appendChild(n); }
   }
+  q.value = src.value;
+}
+function quickUnetChange(v) { document.getElementById("selUnet").value = v; onUnetChange(); }
+// 모델을 바꿀 때마다 직전 값이 아니라 그 모델의 기본값으로 되돌린다 (Turbo: 8·1·euler·simple / 그 외: 28·5·er_sde·simple)
+function onUnetChange(silent) {
+  const get = id => document.getElementById(id);
+  const d = modelDefaults();
+  get("inpSteps").value = d.steps; get("inpCfg").value = d.cfg;
+  get("inpWidth").value = d.w; get("inpHeight").value = d.h; get("inpSeed").value = -1;
+  const pick = (id, v) => { const el = get(id); if ([...el.options].some(o => o.value === v)) el.value = v; };
+  pick("selSampler", d.sampler); pick("selScheduler", d.scheduler);
+  state.preTurbo = null; state.turboApplied = false; state.turboWarned = "";
+  syncUnetQuick();
+  if (!silent) toast(`${isTurbo() ? "Turbo" : "일반"} 모델 기본값(${d.steps} steps · CFG ${d.cfg} · ${d.sampler} · ${d.scheduler} · ${d.w}×${d.h})으로 맞췄습니다`);
   assemblePrompt();
 }
 // Turbo인데 설정이 학습 범위를 벗어났으면 한 번만 알려준다
@@ -2126,8 +2140,16 @@ acList.addEventListener("pointerup", (e) => {
   acTouch.active = false; acTouch.row = null;
   if (!row || moved || !acTarget) return;
   e.preventDefault();
+  acShieldUntil = Date.now() + 500;                          // 목록이 사라진 자리 뒤의 버튼이 이어서 눌리지 않게 막는다
   applyAutocompleteTag(acTarget, row.dataset.tag, Number(row.dataset.cat));
 });
+// 목록을 고른 직후(터치가 끝난 뒤 브라우저가 보내는 click)는 뒤에 있는 버튼으로 가지 못하게 삼킨다
+let acShieldUntil = 0;
+for (const evt of ["click", "mousedown", "mouseup", "touchend"]) {
+  document.addEventListener(evt, (e) => {
+    if (Date.now() < acShieldUntil) { e.preventDefault(); e.stopImmediatePropagation(); }
+  }, true);
+}
 acList.addEventListener("pointercancel", () => { acTouch.active = false; acTouch.row = null; });   // 브라우저가 스크롤로 가져감
 acList.addEventListener("scroll", () => { acTouch.row = null; }, { passive: true });
 
@@ -2702,6 +2724,12 @@ function buildWorkflowPrompt(seed, posOverride = null, negOverride = null, i2iCo
   if (useDp) {
     wf["28"] = { class_type: "DPRandomGenerator", inputs: { text: pos, seed: Math.floor(Math.random() * 1e14), autorefresh: "No", save_to_metadata: "No" } };
     posInput = ["28", 0];
+    if (state.capabilities.regex_replace) {
+      // Random Prompts → Regex Replace #1(연속 쉼표·공백 정리) → #2(맨 앞·맨 뒤 쉼표 제거)
+      wf["26"] = { class_type: "RegexReplace", inputs: { string: posInput, regex_pattern: "(\s*,){2,}\s*", replace: ", ", case_insensitive: true, multiline: false, dotall: false, count: 0 } };
+      wf["27"] = { class_type: "RegexReplace", inputs: { string: ["26", 0], regex_pattern: "^[\s,]+|[\s,]+$", replace: "", case_insensitive: true, multiline: false, dotall: false, count: 0 } };
+      posInput = ["27", 0];
+    }
   }
 
   wf["10"] = { class_type: "CLIPTextEncode", inputs: { clip: ["2", 0], text: posInput } };
@@ -4416,7 +4444,7 @@ async function bootstrap() {
     fillSelect("selVae", data.models.vaes, ["qwen_image_vae", "qwen"]);
     fillSelect("selSampler", data.samplers, ["er_sde"]);
     fillSelect("selScheduler", data.schedulers, ["simple"]);
-    onUnetChange();
+    onUnetChange(true);
 
     document.getElementById("optDpRandom").checked = !!data.capabilities.dp_random;
     document.getElementById("optDpRandom").disabled = !data.capabilities.dp_random;
