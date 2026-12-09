@@ -57,7 +57,7 @@ details{margin-bottom:8px}summary{color:var(--mu);cursor:pointer;padding:4px 0}
  <div class="row">
   <button onclick="genAll()">전체 생성</button>
   <button class="sub" onclick="genEveryTab()">모든 탭 전체 생성</button>
-  <button class="sub" onclick="genSel()">선택한 것만</button>
+  <button class="sub" onclick="genMissing()">미완성만 생성 (모든 탭)</button>
   <button class="sub" onclick="downZip()">이 탭 zip으로 저장</button>
   <button class="sub" onclick="downZipAll()">모든 탭 zip으로 저장</button>
   <button class="sub" onclick="stopQ()">대기열 비우기</button>
@@ -312,7 +312,16 @@ async function genEveryTab(){
   for(const c of tabs) await enqueue(POSES.map(p => p[0]), c);
 }
 const genAll = () => enqueue(POSES.map(p => p[0]));
-const genSel = () => { const ids = [...document.querySelectorAll(".sel:checked")].map(e => e.dataset.id); if(!ids.length){ $("msg").textContent = "선택된 포즈 없음"; return; } enqueue(ids); };
+async function genMissing(){
+  saveState();
+  const tabs = S.chars.filter(c => (c.tags || "").trim());
+  const todo = tabs.map(c => [c, POSES.map(p => p[0]).filter(id => !c.st[id].url && c.st[id].status !== "queued" && c.st[id].status !== "running")]).filter(x => x[1].length);
+  const n = todo.reduce((a, x) => a + x[1].length, 0);
+  if(!n){ $("msg").textContent = "미완성 포즈 없음"; return; }
+  if(!confirm(`사진이 없는 ${n}장만 생성해요 (${todo.map(x => x[0].name + " " + x[1].length + "장").join(", ")}).`)) return;
+  $("msg").textContent = "제출 중…";
+  for(const [c, ids] of todo) await enqueue(ids, c);
+}
 const regen = pid => enqueue([pid]);
 async function stopQ(){
   const ids = []; let runIds = [];
@@ -327,7 +336,7 @@ function buildGrid(){
   const ch = cur();
   $("grid").innerHTML = POSES.map((p, i) => `<div class="c">
   <div class="im" id="im_${p[0]}" onclick="zoom('${p[0]}')">대기</div>
-  <div class="t"><b>${String(i + 1).padStart(2, "0")} ${p[0]}</b><label><input type="checkbox" class="sel" data-id="${p[0]}">선택</label></div>
+  <div class="t"><b>${String(i + 1).padStart(2, "0")} ${p[0]}</b></div>
   <div class="t"><span class="st" id="st_${p[0]}">${p[1]}</span><button onclick="regen('${p[0]}')">다시 생성</button></div>
   <details class="pp ed"><summary id="eds_${p[0]}">포즈 프롬프트 편집</summary>
    <textarea id="ed_${p[0]}" onchange="savePose('${p[0]}')"></textarea>
