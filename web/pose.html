@@ -24,6 +24,9 @@ details{margin-bottom:8px}summary{color:var(--mu);cursor:pointer;padding:4px 0}
 #big{position:fixed;inset:0;background:#000e;display:none;flex-direction:column;align-items:center;justify-content:center;gap:10px;z-index:9}
 #big img{max-height:84vh;max-width:96vw}
 #msg{color:var(--mu);font-size:12px}
+.pp{font-size:11px;color:var(--mu)}.pp summary{cursor:pointer;padding:2px 0}
+.pt{white-space:pre-wrap;word-break:break-word;user-select:text;-webkit-user-select:text;color:var(--tx);background:#0e1014;border-radius:6px;padding:6px;margin-top:4px;max-height:220px;overflow:auto}
+#bigp{max-width:96vw;max-height:30vh;overflow:auto;font-size:11px;color:#cfd3dd;white-space:pre-wrap;word-break:break-word;user-select:text;-webkit-user-select:text;padding:0 8px}
 </style></head><body>
 <header>
  <div class="row">
@@ -49,7 +52,7 @@ details{margin-bottom:8px}summary{color:var(--mu);cursor:pointer;padding:4px 0}
  </div>
 </header>
 <div id="grid"></div>
-<div id="big" onclick="this.style.display='none'"><img id="bigimg"><a id="biga" class="sub" style="color:#fff">길게 눌러 저장</a></div>
+<div id="big" onclick="this.style.display='none'"><img id="bigimg"><a id="biga" class="sub" style="color:#fff">길게 눌러 저장</a><div id="bigp" onclick="event.stopPropagation()"></div></div>
 <script>
 const BASE = location.pathname.replace(/\/pose\/?$/, "");
 const U = p => BASE + p;
@@ -125,9 +128,11 @@ function fill(sel, list, cur, prefer){
 }
 function pick(list, re){ return list.find(n => re.test(n)) || list[0]; }
 
+let lastText = "";
 function buildWf(pose, seed){
   const q = Math.max(1, Math.min(100, +$("q").value || 90));
   const text = ["solo, 1girl", $("artist").value, $("tags").value, $("extra").value, pose[2], STYLE].map(s => s.trim()).filter(Boolean).join(", ");
+  lastText = text;
   const idx = String(POSES.indexOf(pose)+1).padStart(2,"0");
   const name = ($("name").value || "char").replace(/[^\w\-가-힣 ]/g, "").trim() || "char";
   const prefix = `pose/${name}/${idx}_${pose[0]}`;
@@ -159,8 +164,10 @@ async function runOne(pose){
   const id = pose[0], s = st[id];
   s.status = "running"; s.err = ""; paint(id);
   const seed = Math.floor(Math.random()*1e14);
+  const wf = buildWf(pose, seed);
+  s.prompt = lastText; s.neg = NEG; paint(id);
   const r = await fetch(U("/prompt"), {method:"POST", headers:{"Content-Type":"application/json"},
-    body: JSON.stringify({prompt: buildWf(pose, seed), client_id: "pose-"+Math.random().toString(36).slice(2)})});
+    body: JSON.stringify({prompt: wf, client_id: "pose-"+Math.random().toString(36).slice(2)})});
   const d = await r.json();
   if(!r.ok || d.error) throw new Error(d.error?.message || JSON.stringify(d.node_errors||d).slice(0,200));
   for(let i=0;i<400;i++){
@@ -201,10 +208,11 @@ function stopQ(){ for(const p of Q) { st[p[0]].status = st[p[0]].url ? "done" : 
 function paint(id){
   const s = st[id], im = $("im_"+id), t = $("st_"+id);
   if(s.status==="done" && im.dataset.u !== s.url){ im.dataset.u = s.url; im.innerHTML = `<img loading="lazy" src="${s.url}">`; }
+  const pp = $("pp_"+id); if(pp && s.prompt) pp.textContent = "Positive:\n"+s.prompt+"\n\nNegative:\n"+s.neg+"\n\nseed: "+(s.seed ?? "-");
   t.className = "st " + (s.status==="error" ? "err" : s.status==="running" ? "run" : "");
   t.textContent = s.status==="running" ? "생성 중…" : s.status==="queued" ? "대기열" : s.status==="error" ? s.err : s.status==="done" ? "seed "+s.seed : POSES.find(p=>p[0]===id)[1];
 }
-function zoom(id){ const s = st[id]; if(!s.url) return; $("bigimg").src = s.url; $("biga").href = s.url; $("biga").download = s.file || (id+".webp"); $("big").style.display = "flex"; }
+function zoom(id){ const s = st[id]; if(!s.url) return; $("bigimg").src = s.url; $("biga").href = s.url; $("biga").download = s.file || (id+".webp"); $("bigp").textContent = s.prompt ? "Positive:\n"+s.prompt+"\n\nNegative:\n"+s.neg+"\n\nseed: "+s.seed : ""; $("big").style.display = "flex"; }
 async function downAll(){
   const names = POSES.map(p => p[0]).filter(id => st[id].url);
   if(!names.length){ $("msg").textContent = "완료된 사진 없음"; return; }
@@ -218,6 +226,7 @@ async function downAll(){
 $("grid").innerHTML = POSES.map((p,i) => { st[p[0]] = {status:"idle"}; return `<div class="c">
   <div class="im" id="im_${p[0]}" onclick="zoom('${p[0]}')">대기</div>
   <div class="t"><b>${String(i+1).padStart(2,"0")} ${p[0]}</b><label><input type="checkbox" class="sel" data-id="${p[0]}">선택</label></div>
-  <div class="t"><span class="st" id="st_${p[0]}">${p[1]}</span><button onclick="regen('${p[0]}')">다시 생성</button></div></div>`; }).join("");
+  <div class="t"><span class="st" id="st_${p[0]}">${p[1]}</span><button onclick="regen('${p[0]}')">다시 생성</button></div>
+  <details class="pp"><summary>최종 프롬프트</summary><div class="pt" id="pp_${p[0]}">아직 생성 전</div></details></div>`; }).join("");
 init();
 </script></body></html>
