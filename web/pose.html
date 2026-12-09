@@ -1,0 +1,223 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>포즈 시트</title>
+<style>
+:root{--bg:#14161b;--card:#1d2027;--bd:#2d3240;--tx:#e8eaf0;--mu:#8b93a6;--ac:#6ea8ff}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--tx);font:14px system-ui,"Malgun Gothic",sans-serif;-webkit-text-size-adjust:100%}
+header{background:var(--bg);border-bottom:1px solid var(--bd);padding:10px 12px calc(10px)}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px}
+input[type=text],input[type=number],select{background:var(--card);border:1px solid var(--bd);color:var(--tx);border-radius:8px;padding:9px 10px;font-size:16px;min-width:0}
+input.full{flex:1 1 100%}input.nm{width:130px}input.num{width:74px}select{flex:1 1 140px}
+label{color:var(--mu);display:flex;gap:6px;align-items:center;font-size:13px}
+button{background:var(--ac);color:#08111f;border:0;border-radius:8px;padding:10px 14px;font-weight:700;font-size:14px;cursor:pointer}
+button.sub{background:var(--card);color:var(--tx);border:1px solid var(--bd)}
+details{margin-bottom:8px}summary{color:var(--mu);cursor:pointer;padding:4px 0}
+#grid{display:grid;grid-template-columns:repeat(2,1fr);gap:10px;padding:12px}
+@media(min-width:700px){#grid{grid-template-columns:repeat(auto-fill,minmax(190px,1fr))}}
+.c{background:var(--card);border:1px solid var(--bd);border-radius:10px;padding:6px;display:flex;flex-direction:column;gap:6px}
+.im{aspect-ratio:4/7;border-radius:6px;display:flex;align-items:center;justify-content:center;color:var(--mu);font-size:12px;background:#0e1014;overflow:hidden}
+.im img{width:100%;height:100%;object-fit:contain}
+.t{display:flex;justify-content:space-between;align-items:center;gap:4px}.t b{font-size:12px}
+.st{font-size:11px;color:var(--mu);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.err{color:#ff8a8a}.run{color:var(--ac)}
+.c button{padding:7px 8px;font-size:12px}
+#big{position:fixed;inset:0;background:#000e;display:none;flex-direction:column;align-items:center;justify-content:center;gap:10px;z-index:9}
+#big img{max-height:84vh;max-width:96vw}
+#msg{color:var(--mu);font-size:12px}
+</style></head><body>
+<header>
+ <div class="row">
+  <input class="nm" id="name" type="text" placeholder="캐릭터 이름">
+  <input class="full" id="tags" type="text" placeholder="캐릭터 태그 (예: w (arknights), arknights, white hair, short hair, horns, red eyes)" style="flex:1 1 220px">
+ </div>
+ <div class="row"><input class="full" id="extra" type="text" placeholder="추가 태그 (옷 고정 등, 선택)"></div>
+ <details><summary>모델 · 로라 · 옵션</summary>
+  <div class="row"><select id="unet"></select><select id="lora"></select></div>
+  <div class="row"><input class="full" id="artist" type="text" placeholder="작가 태그"></div>
+  <div class="row">
+   <label>로라 강도 <input class="num" id="ls" type="number" step="0.05" value="1"></label>
+   <label>WebP 품질 <input class="num" id="q" type="number" min="1" max="100" value="90"></label>
+   <label><input type="checkbox" id="up"> 2배(RTX 업스케일)</label>
+  </div>
+ </details>
+ <div class="row">
+  <button onclick="genAll()">전체 생성</button>
+  <button class="sub" onclick="genSel()">선택한 것만</button>
+  <button class="sub" onclick="downAll()">완료된 것 모두 저장</button>
+  <button class="sub" onclick="stopQ()">대기열 비우기</button>
+  <span id="msg"></span>
+ </div>
+</header>
+<div id="grid"></div>
+<div id="big" onclick="this.style.display='none'"><img id="bigimg"><a id="biga" class="sub" style="color:#fff">길게 눌러 저장</a></div>
+<script>
+const BASE = location.pathname.replace(/\/pose\/?$/, "");
+const U = p => BASE + p;
+const LS = "anima_pose_sheet_v1";
+const STYLE = "anime style, clean line art, soft cel shading, detailed face, full body, standing, centered, single illustration, plain solid white background, simple background, no text, no watermark, full figure visible with margin, even soft lighting, character as a teacher";
+const NEG = "multiple views, split screen, comic, collage, duplicate, extra fingers, bad hands, cropped, blurry, text, watermark, background, multiple characters, different outfit, inconsistent face";
+const POSES = [
+["greet","인사","waving one hand, warm friendly smile, eyes open, slightly tilted head, welcoming gesture"],
+["correct","정답","thumbs up with one hand, proud bright smile, gentle wink or happy eyes"],
+["wrong","오답","arms crossed in an X shape in front of chest, apologetic serious expression, small frown"],
+["think","생각","chin resting on one hand, other arm across body, looking up and to the side, thoughtful expression"],
+["point","가리키기","pointing to the side with one arm extended, looking toward the pointed direction, calm confident expression"],
+["idea","아이디어","raising one index finger up, lightbulb-moment expression, bright widened eyes, small smile"],
+["pointer","지시봉","holding a long teacher's pointer stick, pointing it toward the side, explaining pose, composed smile"],
+["finger","한 가지","one index finger raised near the face, explaining gently, soft smile"],
+["palms","손바닥","both palms open facing up at waist height, presenting gesture, friendly encouraging smile"],
+["book","책","holding an open book in both hands, looking down at the book then slightly toward viewer, calm reading expression"],
+["glasses","안경","adjusting glasses with one hand, sharp attentive eyes, slightly smug smile, careful look"],
+["two","두 가지","making a V sign with two fingers raised, explaining expression, small smile"],
+["clock","시계","pointing at a wall clock beside her, other hand on hip, looking at clock, time-check expression"],
+["board","칠판","seen from behind or three-quarter back view, writing on a blackboard with chalk, looking over shoulder toward viewer"],
+["ask","질문","head tilted to one side, one finger on cheek, curious questioning expression, small question mark above head"],
+["hint","힌트","leaning forward, hand cupped beside mouth as if whispering, conspiratorial smile"],
+["secret","비밀","finger over lips shush gesture, playful wink, mischievous smile"],
+["inspect","돋보기","holding a magnifying glass up to one eye, leaning forward, focused detective expression"],
+["stern","엄격","arms folded across chest, stern serious look, eyebrows furrowed, slight pout"],
+["sweat","당황","flustered, sweat drop on temple, nervous awkward smile, one hand raised defensively"],
+["comfort","격려","reaching one hand forward as if gently patting someone's head, soft kind smile, warm gentle eyes"],
+["confident","자신감","one hand on hip, other hand clenched lightly, confident proud smile, chest slightly forward"],
+["ponder","숙고","looking up thoughtfully, hand near chin, eyes up and away, contemplative expression"],
+["fight","파이팅","both fists clenched in front of chest, cheering expression, determined smile, energetic"],
+["study","공부","sitting at a desk with pencil, writing in notebook, focused expression, side or three-quarter view"],
+["peek","빼꼼","peeking out from behind a wall edge, only half of body visible, shy smile, eyes toward viewer"],
+["celebrate","축하","both arms raised in joy, confetti falling, big open smile, eyes closed in happiness"],
+["trophy","트로피","holding a golden trophy up with both hands, beaming proud smile"],
+["graduate","졸업","wearing a graduation cap, holding a rolled diploma, proud smile, slight bow of head"],
+];
+const $ = id => document.getElementById(id);
+const st = {}; // id -> {status, url, seed, err}
+let Q = [], running = false, info = {};
+
+function saveCfg(){
+  localStorage.setItem(LS, JSON.stringify({name:$("name").value,tags:$("tags").value,extra:$("extra").value,artist:$("artist").value,
+    unet:$("unet").value,lora:$("lora").value,ls:$("ls").value,q:$("q").value,up:$("up").checked}));
+}
+function loadCfg(){ try{return JSON.parse(localStorage.getItem(LS)||"{}")}catch(_){return {}} }
+
+async function jget(p){ const r = await fetch(U(p), {cache:"no-store"}); if(!r.ok) throw new Error(p+" "+r.status); return r.json(); }
+
+async function init(){
+  const c = loadCfg();
+  $("name").value = c.name ?? "w";
+  $("tags").value = c.tags ?? "w (arknights), arknights, white hair, short hair, horns, red eyes";
+  $("extra").value = c.extra ?? "";
+  $("artist").value = c.artist ?? "(@mignon), (@sushispin)";
+  $("ls").value = c.ls ?? 1; $("q").value = c.q ?? 90; $("up").checked = !!c.up;
+  try{
+    info.unets = (await jget("/object_info/UNETLoader")).UNETLoader.input.required.unet_name[0];
+    info.loras = (await jget("/object_info/LoraLoaderModelOnly")).LoraLoaderModelOnly.input.required.lora_name[0];
+    info.clips = (await jget("/object_info/CLIPLoader")).CLIPLoader.input.required.clip_name[0];
+    info.vaes = (await jget("/object_info/VAELoader")).VAELoader.input.required.vae_name[0];
+    const oi = await jget("/object_info/AnimaSaveImage").catch(()=>null); info.animaSave = !!(oi && oi.AnimaSaveImage);
+    info.rtx = !!(await jget("/object_info/RTXVideoSuperResolution").catch(()=>null))?.RTXVideoSuperResolution;
+  }catch(e){ $("msg").textContent = "서버 정보를 못 읽음: "+e.message; return; }
+  fill($("unet"), info.unets, c.unet, /turbo/i);
+  fill($("lora"), info.loras, c.lora, /sparklin/i);
+  if(!info.rtx){ $("up").disabled = true; $("up").parentElement.style.opacity=.5; }
+  ["name","tags","extra","artist","unet","lora","ls","q","up"].forEach(i => $(i).addEventListener("change", saveCfg));
+}
+function fill(sel, list, cur, prefer){
+  sel.innerHTML = list.map(n => `<option>${n}</option>`).join("");
+  sel.value = list.includes(cur) ? cur : (list.find(n => prefer.test(n)) || list[0]);
+}
+function pick(list, re){ return list.find(n => re.test(n)) || list[0]; }
+
+function buildWf(pose, seed){
+  const q = Math.max(1, Math.min(100, +$("q").value || 90));
+  const text = ["solo, 1girl", $("artist").value, $("tags").value, $("extra").value, pose[2], STYLE].map(s => s.trim()).filter(Boolean).join(", ");
+  const idx = String(POSES.indexOf(pose)+1).padStart(2,"0");
+  const name = ($("name").value || "char").replace(/[^\w\-가-힣 ]/g, "").trim() || "char";
+  const prefix = `pose/${name}/${idx}_${pose[0]}`;
+  const wf = {
+    "1": {class_type:"UNETLoader", inputs:{unet_name:$("unet").value, weight_dtype:"default"}},
+    "2": {class_type:"CLIPLoader", inputs:{clip_name:pick(info.clips,/qwen_3/), type:"stable_diffusion", device:"default"}},
+    "3": {class_type:"VAELoader", inputs:{vae_name:pick(info.vaes,/qwen_image/)}},
+    "40": {class_type:"LoraLoaderModelOnly", inputs:{model:["1",0], lora_name:$("lora").value, strength_model:+$("ls").value||1}},
+    "10": {class_type:"CLIPTextEncode", inputs:{clip:["2",0], text}},
+    "11": {class_type:"CLIPTextEncode", inputs:{clip:["2",0], text:NEG}},
+    "12": {class_type:"EmptyLatentImage", inputs:{width:768, height:1344, batch_size:1}},
+    "29": {class_type:"KSampler", inputs:{model:["40",0], positive:["10",0], negative:["11",0], latent_image:["12",0], seed, steps:8, cfg:1, sampler_name:"euler", scheduler:"simple", denoise:1}},
+    "14": {class_type:"VAEDecode", inputs:{samples:["29",0], vae:["3",0]}},
+  };
+  let ref = ["14",0];
+  if ($("up").checked && info.rtx){
+    wf["16"] = {class_type:"RTXVideoSuperResolution", inputs:{images:ref, resize_type:"scale by multiplier", "resize_type.scale":2, scale:2, quality:"ULTRA", strength:1, image_encoding:"8-bit RGB"}};
+    ref = ["16",0];
+  }
+  wf["30"] = info.animaSave
+    ? {class_type:"AnimaSaveImage", inputs:{images:ref, filename_prefix:prefix, format:"webp", quality:q, positive:text, negative:NEG,
+        settings:`Steps: 8, Sampler: euler, Schedule type: simple, CFG scale: 1, Seed: ${seed}, Size: ${$("up").checked?"1536x2688":"768x1344"}, Model: ${$("unet").value}, LoRA: ${$("lora").value}`,
+        add_counter:true, drive_stamp:false}}
+    : {class_type:"SaveImage", inputs:{images:ref, filename_prefix:prefix}};
+  return wf;
+}
+
+async function runOne(pose){
+  const id = pose[0], s = st[id];
+  s.status = "running"; s.err = ""; paint(id);
+  const seed = Math.floor(Math.random()*1e14);
+  const r = await fetch(U("/prompt"), {method:"POST", headers:{"Content-Type":"application/json"},
+    body: JSON.stringify({prompt: buildWf(pose, seed), client_id: "pose-"+Math.random().toString(36).slice(2)})});
+  const d = await r.json();
+  if(!r.ok || d.error) throw new Error(d.error?.message || JSON.stringify(d.node_errors||d).slice(0,200));
+  for(let i=0;i<400;i++){
+    await new Promise(res => setTimeout(res, 1500));
+    const h = await jget("/history/"+d.prompt_id);
+    const e = h[d.prompt_id];
+    if(!e) continue;
+    if(e.status?.status_str === "error") throw new Error("ComfyUI 오류");
+    const im = e.outputs?.["30"]?.images?.[0];
+    if(im){
+      s.url = U(`/view?filename=${encodeURIComponent(im.filename)}&subfolder=${encodeURIComponent(im.subfolder||"")}&type=${encodeURIComponent(im.type||"output")}`);
+      s.file = im.filename; s.seed = seed; s.status = "done"; paint(id); return;
+    }
+  }
+  throw new Error("시간 초과");
+}
+async function pump(){
+  if(running) return; running = true;
+  while(Q.length){
+    const pose = Q.shift(); $("msg").textContent = Q.length ? `대기열 ${Q.length}장` : "";
+    try{ await runOne(pose); }catch(e){ st[pose[0]].status = "error"; st[pose[0]].err = e.message; paint(pose[0]); }
+  }
+  running = false; $("msg").textContent = "";
+}
+function enqueue(ids){
+  saveCfg();
+  for(const id of ids){
+    const pose = POSES.find(p => p[0]===id);
+    if(!pose || ["queued","running"].includes(st[id].status)) continue;
+    st[id].status = "queued"; paint(id); Q.push(pose);
+  }
+  pump();
+}
+const genAll = () => enqueue(POSES.map(p => p[0]));
+const genSel = () => { const ids=[...document.querySelectorAll(".sel:checked")].map(e=>e.dataset.id); if(!ids.length){$("msg").textContent="선택된 포즈 없음";return} enqueue(ids); };
+const regen = id => enqueue([id]);
+function stopQ(){ for(const p of Q) { st[p[0]].status = st[p[0]].url ? "done" : "idle"; paint(p[0]); } Q = []; $("msg").textContent = "대기열 비움 (진행 중인 1장은 끝까지)"; }
+function paint(id){
+  const s = st[id], im = $("im_"+id), t = $("st_"+id);
+  if(s.status==="done" && im.dataset.u !== s.url){ im.dataset.u = s.url; im.innerHTML = `<img loading="lazy" src="${s.url}">`; }
+  t.className = "st " + (s.status==="error" ? "err" : s.status==="running" ? "run" : "");
+  t.textContent = s.status==="running" ? "생성 중…" : s.status==="queued" ? "대기열" : s.status==="error" ? s.err : s.status==="done" ? "seed "+s.seed : POSES.find(p=>p[0]===id)[1];
+}
+function zoom(id){ const s = st[id]; if(!s.url) return; $("bigimg").src = s.url; $("biga").href = s.url; $("biga").download = s.file || (id+".webp"); $("big").style.display = "flex"; }
+async function downAll(){
+  const names = POSES.map(p => p[0]).filter(id => st[id].url);
+  if(!names.length){ $("msg").textContent = "완료된 사진 없음"; return; }
+  for(const id of names){
+    const idx = String(POSES.findIndex(p => p[0]===id)+1).padStart(2,"0");
+    const b = await (await fetch(st[id].url)).blob();
+    const a = document.createElement("a"); a.href = URL.createObjectURL(b); a.download = `${idx}_${id}.webp`;
+    document.body.appendChild(a); a.click(); a.remove(); await new Promise(r => setTimeout(r, 400));
+  }
+}
+$("grid").innerHTML = POSES.map((p,i) => { st[p[0]] = {status:"idle"}; return `<div class="c">
+  <div class="im" id="im_${p[0]}" onclick="zoom('${p[0]}')">대기</div>
+  <div class="t"><b>${String(i+1).padStart(2,"0")} ${p[0]}</b><label><input type="checkbox" class="sel" data-id="${p[0]}">선택</label></div>
+  <div class="t"><span class="st" id="st_${p[0]}">${p[1]}</span><button onclick="regen('${p[0]}')">다시 생성</button></div></div>`; }).join("");
+init();
+</script></body></html>

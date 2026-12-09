@@ -878,6 +878,15 @@ async def serve_mobile_with_slash(request: web.Request) -> web.StreamResponse:
 
 
 
+@routes.get("/pose")
+@routes.get("/pose/")
+async def serve_pose_sheet(request: web.Request) -> web.StreamResponse:
+    f = WEB_DIR / "pose.html"
+    if not f.exists():
+        return web.Response(text="pose.html not found", status=404)
+    return web.FileResponse(f, headers={"Cache-Control": "no-cache"})
+
+
 @routes.get("/ipad")
 async def serve_ipad_no_slash(request: web.Request) -> web.StreamResponse:
     index_file = WEB_DIR / "index.html"
