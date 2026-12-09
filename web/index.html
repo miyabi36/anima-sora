@@ -988,6 +988,7 @@ monochrome, greyscale, sepia, comic, western comics, (anime screenshot:0.65), cg
           <span>WebP 저장 (끄면 SaveImage PNG)</span>
           <input type="checkbox" id="optWebp" checked />
         </div>
+        <label class="field"><span>WebP 압축 품질 (1~100 · 높을수록 화질 좋고 파일 큼 · 기본 90 · 새로 만드는 사진부터 적용)</span><input type="number" id="inpWebpQuality" min="1" max="100" value="90" inputmode="numeric" onchange="saveWebpQuality()" /></label>
         <label class="field" style="margin-top:12px">
           <span>파일명 형식 · {date} {time} {seed} {char} 사용 가능</span>
           <input type="text" id="inpFilePattern" placeholder="anima_random" />
@@ -3009,9 +3010,9 @@ function buildWorkflowPrompt(seed, posOverride = null, negOverride = null, i2iCo
     }
   }
   wf["30"] = state.capabilities.anima_save
-    ? { class_type: "AnimaSaveImage", inputs: { images: finalRef, filename_prefix: buildFilePrefix(seed), format: useWebp ? "webp" : "png", quality: 90, positive: posInput, negative: neg, settings: buildSettingsLine({ steps, sampler, scheduler, cfg, seed, width, height, unet, vae, clip, denoise, upscale: useUpscale }), add_counter: fileOpt("optFileCounter"), drive_stamp: fileOpt("optDriveStamp") } }
+    ? { class_type: "AnimaSaveImage", inputs: { images: finalRef, filename_prefix: buildFilePrefix(seed), format: useWebp ? "webp" : "png", quality: webpQuality(), positive: posInput, negative: neg, settings: buildSettingsLine({ steps, sampler, scheduler, cfg, seed, width, height, unet, vae, clip, denoise, upscale: useUpscale }), add_counter: fileOpt("optFileCounter"), drive_stamp: fileOpt("optDriveStamp") } }
     : useWebp
-    ? { class_type: "SaveAnimatedWEBP", inputs: { images: finalRef, filename_prefix: buildFilePrefix(seed), fps: 6.0, lossless: false, quality: 90, method: "default" } }
+    ? { class_type: "SaveAnimatedWEBP", inputs: { images: finalRef, filename_prefix: buildFilePrefix(seed), fps: 6.0, lossless: false, quality: webpQuality(), method: "default" } }
     : { class_type: "SaveImage", inputs: { images: finalRef, filename_prefix: buildFilePrefix(seed) } };
   return wf;
 }
@@ -3036,7 +3037,7 @@ async function queueWorkflow(wf, seed) {
     });
     const data = await res.json();
     if (!res.ok || data.error) throw new Error(data.error?.message || JSON.stringify(data.node_errors || data));
-    state.queuePending++;
+    await syncQueuePending(1);
     if (!state.busy) {
       state.currentPromptId = data.prompt_id;
       setBusy(true, "생성 준비 중", 8);
@@ -3185,6 +3186,20 @@ function applyTurboSettings() {
   toast("Turbo 권장 설정(8 steps · CFG 1 · euler · simple)으로 맞췄습니다");
 }
 
+const WEBPQ_LS = "anima_sora_webp_quality_v1";
+function webpQuality() {
+  let v = 90;
+  try { const raw = localStorage.getItem(WEBPQ_LS); if (raw !== null && raw !== "") v = Number(raw); } catch (_) {}
+  if (!Number.isFinite(v)) v = 90;
+  return Math.min(100, Math.max(1, Math.round(v)));
+}
+function saveWebpQuality() {
+  const inp = document.getElementById("inpWebpQuality");
+  const v = Math.min(100, Math.max(1, Math.round(Number(inp.value) || 90)));
+  inp.value = String(v);
+  try { localStorage.setItem(WEBPQ_LS, String(v)); } catch (_) {}
+  toast(`WebP 품질을 ${v}로 바꿨습니다 (새로 만드는 사진부터)`);
+}
 const BATCH_SIZE_LS = "anima_sora_batch_size_v1";
 function genBatchSize() {
   let v = 1;
@@ -3206,6 +3221,7 @@ function batchMax() {
   return Math.min(99999, Math.max(1, Math.floor(v)));
 }
 function applyBatchMax() {
+  { const wq = document.getElementById("inpWebpQuality"); if (wq && document.activeElement !== wq) wq.value = String(webpQuality()); }
   { const bs = document.getElementById("inpBatchSize"); if (bs && document.activeElement !== bs) bs.value = String(genBatchSize()); }
   const mx = batchMax();
   const el = document.getElementById("batchCount");
@@ -3234,6 +3250,13 @@ function stepBatch(factor) {
 }
 
 // 여러 장 등록: 프롬프트는 브라우저에서 만들고, 등록은 서버 안에서 연속 처리해 터널 왕복 지연을 없앤다
+// 등록 직후 실제 대기 수를 서버에서 읽어 맞춘다 (웹소켓 상태와 내 += 가 겹쳐 두 번 세지는 것을 막음)
+async function syncQueuePending(fallbackAdd = 0) {
+  try {
+    const q = await (await fetch(apiUrl("/queue"), { cache: "no-store" })).json();
+    state.queuePending = (q.queue_running || []).length + (q.queue_pending || []).length;
+  } catch (_) { state.queuePending += fallbackAdd; }
+}
 async function queueMany(count, makeItem, label) {
   let queued = 0, useServer = true, firstId = null;
   const CHUNK = 40;
@@ -3261,7 +3284,7 @@ async function queueMany(count, makeItem, label) {
         if (!res.ok || data.error) throw new Error(data.error || "batch error");
         const okc = data.results.filter(r => r.ok).length;
         state.lastSeed = ready[Math.max(0, okc - 1)].seed;
-        state.queuePending += okc; queued += okc;
+        queued += okc; await syncQueuePending(okc);
         if (!firstId && okc) firstId = data.results[0].prompt_id;
         if (okc && !state.busy) { state.currentPromptId = firstId; setBusy(true, "생성 준비 중", 8); }
         else if (okc) setBusy(true, document.getElementById("genLabel").textContent.split(" (대기")[0], parseInt(document.getElementById("genProgress").style.width) || 15);
@@ -4626,7 +4649,7 @@ function buildFixWorkflow(seed, f) {
     "118": { class_type: "ImageCompositeMasked", inputs: { destination: ["100", 0], source: ["113", 0], x: f.x, y: f.y, resize_source: false, mask: ["117", 0] } },
   });
   wf["30"] = state.capabilities.anima_save
-    ? { class_type: "AnimaSaveImage", inputs: { images: ["118", 0], filename_prefix: buildFilePrefix(seed) + "_fix", format: useWebp ? "webp" : "png", quality: 90, positive: f.pos, negative: f.neg, settings: buildSettingsLine({ steps, sampler, scheduler, cfg, seed, width: f.w, height: f.h, unet, vae, clip, denoise: f.denoise }), add_counter: fileOpt("optFileCounter"), drive_stamp: fileOpt("optDriveStamp") } }
+    ? { class_type: "AnimaSaveImage", inputs: { images: ["118", 0], filename_prefix: buildFilePrefix(seed) + "_fix", format: useWebp ? "webp" : "png", quality: webpQuality(), positive: f.pos, negative: f.neg, settings: buildSettingsLine({ steps, sampler, scheduler, cfg, seed, width: f.w, height: f.h, unet, vae, clip, denoise: f.denoise }), add_counter: fileOpt("optFileCounter"), drive_stamp: fileOpt("optDriveStamp") } }
     : { class_type: "SaveImage", inputs: { images: ["118", 0], filename_prefix: buildFilePrefix(seed) + "_fix" } };
   return wf;
 }
