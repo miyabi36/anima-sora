@@ -1401,11 +1401,11 @@ monochrome, greyscale, sepia, comic, western comics, (anime screenshot:0.65), cg
     </label>
     <div class="toggle-row">
       <span>레퍼런스 태그 프롬프트에 적용</span>
-      <input type="checkbox" id="optRefActive" onchange="onRefToggleChange()" />
+      <input type="checkbox" id="optRefActive" autocomplete="off" onchange="onRefToggleChange()" />
     </div>
     <div class="toggle-row">
       <span>그림 닮음 유지 (레퍼런스 이미지 기반 i2i 생성)</span>
-      <input type="checkbox" id="optRefLikeness" onchange="onRefToggleChange()" />
+      <input type="checkbox" id="optRefLikeness" autocomplete="off" onchange="onRefToggleChange()" />
     </div>
     <div style="display:flex;align-items:center;gap:8px;margin-top:8px">
       <span style="font-size:12px;color:var(--muted);white-space:nowrap">닮음 강도 (Denoise): <strong id="refDenoiseVal">0.72</strong></span>
@@ -4627,7 +4627,7 @@ async function bootstrap() {
 
     try { const k = localStorage.getItem("anima_sora_civitai_key"); if (k) document.getElementById("loraCivitaiKey").value = k; } catch (_) {}
     applyBatchMax();
-    restoreLoras(); renderWizardSteps(); renderBlocks(); renderLoras(); assemblePrompt(); restoreDraftPrompts(); migrateInlineOnce(); autoGrowPrompt(); loadFnameSettings(); loadGeminiSettings(); updateRefButton(); assemblePrompt(); connectWebSocket(); syncEmptyFrame(); fillFreeBlockCats(); gauthRefresh(); raInit(); loadOptToggle();
+    restoreLoras(); renderWizardSteps(); renderBlocks(); renderLoras(); assemblePrompt(); restoreDraftPrompts(); migrateInlineOnce(); autoGrowPrompt(); loadFnameSettings(); loadGeminiSettings(); ["optRefActive", "optRefLikeness"].forEach(id => { const e = document.getElementById(id); if (e) e.checked = false; }); updateRefButton(); assemblePrompt(); connectWebSocket(); syncEmptyFrame(); fillFreeBlockCats(); gauthRefresh(); raInit(); loadOptToggle();
   } catch (e) {
     setStatus("err", "서버 연결 실패"); toast("초기화 실패");
   }
