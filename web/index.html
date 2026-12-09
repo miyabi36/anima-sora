@@ -2889,7 +2889,8 @@ function buildWorkflowPrompt(seed, posOverride = null, negOverride = null, i2iCo
     posInput = ["28", 0];
     if (state.capabilities.regex_replace) {
       // Random Prompts → Regex Replace #1(연속 쉼표·공백 정리) → #2(맨 앞·맨 뒤 쉼표 제거)
-      wf["26"] = { class_type: "RegexReplace", inputs: { string: posInput, regex_pattern: "(\\s*,){2,}\\s*", replace: ", ", case_insensitive: true, multiline: false, dotall: false, count: 0 } };
+      wf["29"] = { class_type: "RegexReplace", inputs: { string: posInput, regex_pattern: ",(?=[^ ])", replace: ", ", case_insensitive: false, multiline: false, dotall: false, count: 0 } };   // 쉼표 뒤에 공백이 없으면 넣기
+      wf["26"] = { class_type: "RegexReplace", inputs: { string: ["29", 0], regex_pattern: "(\\s*,){2,}\\s*", replace: ", ", case_insensitive: true, multiline: false, dotall: false, count: 0 } };
       wf["27"] = { class_type: "RegexReplace", inputs: { string: ["26", 0], regex_pattern: "^[\\s,]+|[\\s,]+$", replace: "", case_insensitive: true, multiline: false, dotall: false, count: 0 } };
       posInput = ["27", 0];
     }

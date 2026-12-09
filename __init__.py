@@ -2769,10 +2769,8 @@ def _guest_model() -> str | None:
 
 def _guest_clean_prompt(text: str, strip_quality: bool) -> str:
     text = str(text or "")[:2000].replace("\r", " ")
-    if not strip_quality:
-        return text.strip()
     parts = [t.strip() for t in text.replace("\n", ",").split(",")]
-    return ", ".join(t for t in parts if t and not _GUEST_QUALITY_RE.match(t))
+    return ", ".join(t for t in parts if t and not (strip_quality and _GUEST_QUALITY_RE.match(t)))
 
 
 # ---------- 다이나믹 프롬프트 문법 (외부인용: 와일드카드 __x__ 는 쓰지 않음) ----------
