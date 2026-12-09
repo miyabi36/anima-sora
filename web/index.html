@@ -769,7 +769,7 @@ monochrome, greyscale, sepia, comic, western comics, (anime screenshot:0.65), cg
         <input type="file" id="wcUploadInput" accept=".yaml,.yml,.txt,.zip" multiple style="display:none" onchange="uploadWildcardFiles(event)" />
         <input type="file" id="wcLocalYamlInput" accept=".yaml,.yml" style="display:none" onchange="loadLocalYamlPreview(event)" />
         <div class="row-2" style="margin-bottom:6px">
-          <button class="mini-btn accent" style="padding:9px" onclick="document.getElementById('wcUploadInput').click()">서버 YAML 올리기 (추가/교체)</button>
+          <button class="mini-btn accent" style="padding:9px" onclick="document.getElementById('wcUploadInput').click()">서버 YAML 올리기</button>
           <button class="mini-btn" style="padding:9px" onclick="document.getElementById('wcLocalYamlInput').click()">브라우저 즉시 불러오기</button>
         </div>
         <div class="wc-toolbar" style="margin-bottom:0">
@@ -1536,7 +1536,7 @@ function switchTab(name, btn) {
 }
 
 function genIdleLabel() {
-  return state.promptSource === "wildcards" ? "생성하기 · 와일드카드" : "생성하기";
+  return "생성하기";   // 어느 탭에서 눌러도 생성 탭의 프롬프트 칸으로 만든다
 }
 function refreshGenLabel() {
   if (!state.busy) document.getElementById("genLabel").textContent = genIdleLabel();
@@ -3149,9 +3149,7 @@ async function finalPrompts(positive, negative) {
 }
 async function previewOptimize() {
   const panel = document.getElementById("optPanel");
-  const a = state.promptSource === "wildcards"
-    ? { positive: convertArtistSyntax((document.getElementById("wcTemplateOut")?.value || "").trim()), negative: assemblePrompt().negative }
-    : assemblePrompt();
+  const a = assemblePrompt();
   if (!a.positive) { toast("최적화할 프롬프트가 없습니다"); return; }
   panel.style.display = "block"; panel.textContent = "최적화 중";
   try {
@@ -3286,7 +3284,6 @@ async function queueMany(count, makeItem, label) {
 }
 
 async function generateImage() {
-  if (state.promptSource === "wildcards") return generateFromWc(false);
   const count = batchCountValue();
   const rawSeed = Number(document.getElementById("inpSeed").value);
   const hasFixedSeed = Number.isFinite(rawSeed) && rawSeed >= 0;
