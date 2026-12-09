@@ -2002,7 +2002,7 @@ function saveLastGen() {
       width: Number(v("inpWidth")), height: Number(v("inpHeight")), sampler: v("selSampler"), scheduler: v("selScheduler"),
     };
     try { localStorage.setItem(UNET_LS, v("selUnet")); } catch (_) {}
-    persistPresets();
+    fetch(apiUrl("/mobile_api/last_gen"), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(state.presets.last_gen) }).catch(() => {});
   }, 700);
 }
 function applyLastGen(g) {
@@ -2470,12 +2470,41 @@ function saveBlockFromModal() {
   toast("블록 저장됨");
 }
 
-async function persistPresets() {
+// 프리셋 저장: 저장은 한 번에 하나씩 순서대로. 서버에 더 새 버전(다른 기기·오래 열어 둔 화면의 변경)이 있으면 거절(409)하므로,
+// 서버 쪽에만 있는 블록·조합을 내 화면에 합친 뒤 다시 저장한다 (최신 블록이 덮어써져 사라지는 일을 막음)
+let persistChain = Promise.resolve();
+function persistPresets() {
+  persistChain = persistChain.then(doPersistPresets).catch(() => {});
+  return persistChain;
+}
+function mergeServerPresets(server) {
+  let added = 0;
+  const have = new Set(state.presets.categories.flatMap(c => c.blocks.map(b => b.id)));
+  for (const sc of server.categories || []) {
+    let cat = state.presets.categories.find(c => c.id === sc.id);
+    if (!cat) { cat = { ...sc, blocks: [] }; state.presets.categories.push(cat); }
+    for (const b of sc.blocks || []) if (!have.has(b.id)) { cat.blocks.push(b); have.add(b.id); added++; }
+  }
+  const sets = state.presets.saved_sets = state.presets.saved_sets || [];
+  const haveSet = new Set(sets.map(x => x.id));
+  for (const x of server.saved_sets || []) if (!haveSet.has(x.id)) { sets.push(x); added++; }
+  state.presets.rev = server.rev;
+  return added;
+}
+async function doPersistPresets(retry = true) {
   try {
     localStorage.setItem("anima_sora_presets_v2", JSON.stringify(state.presets));
-    await fetch(apiUrl("/mobile_api/presets"), {
+    const res = await fetch(apiUrl("/mobile_api/presets"), {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(state.presets),
     });
+    if (res.status === 409 && retry) {
+      const server = await (await fetch(apiUrl("/mobile_api/presets"), { cache: "no-store" })).json();
+      const n = mergeServerPresets(server);
+      renderWizardSteps(); renderBlocks();
+      toast(n ? `다른 화면에서 저장된 블록·조합 ${n}개를 합쳤습니다` : "프리셋을 서버 최신 상태와 맞췄습니다");
+      return doPersistPresets(false);
+    }
+    if (res.ok) { const j = await res.json().catch(() => ({})); if (j.rev != null) state.presets.rev = j.rev; }
   } catch (_) {}
 }
 

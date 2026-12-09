@@ -468,6 +468,29 @@ def _save_presets(data: dict) -> None:
     )
 
 
+# ---- 프리셋 보호: 오래된 화면이 최신 블록을 덮어쓰지 못하게 (rev 검사) + 자동 백업 ----
+_PRESETS_LOCK = threading.Lock()
+PRESET_BACKUP_DIR = EXT_DIR / "preset_backups"
+_PRESET_BACKUP_EVERY = 600     # 같은 10분 안에서는 백업을 새로 만들지 않음
+_PRESET_BACKUP_KEEP = 30
+
+
+def _backup_user_presets() -> None:
+    """저장으로 덮어쓰기 전에 현재 파일을 10분에 한 번 복사해 둔다 (최근 30개 보관)"""
+    try:
+        if not USER_PRESETS_PATH.exists():
+            return
+        PRESET_BACKUP_DIR.mkdir(exist_ok=True)
+        olds = sorted(PRESET_BACKUP_DIR.glob("user_presets_*.json"))
+        if olds and time.time() - olds[-1].stat().st_mtime < _PRESET_BACKUP_EVERY:
+            return
+        shutil.copy2(USER_PRESETS_PATH, PRESET_BACKUP_DIR / time.strftime("user_presets_%Y%m%d_%H%M%S.json"))
+        for f in olds[: max(0, len(olds) + 1 - _PRESET_BACKUP_KEEP)]:
+            f.unlink(missing_ok=True)
+    except Exception as exc:
+        print(f"[AnimaMobileUI] preset backup failed: {exc}")
+
+
 def _safe_list(folder_name: str) -> list[str]:
     try:
         items = folder_paths.get_filename_list(folder_name)
@@ -2179,12 +2202,49 @@ async def post_presets(request: web.Request) -> web.Response:
         payload = await request.json()
         if not isinstance(payload, dict) or "categories" not in payload:
             return web.json_response({"error": "Invalid preset format"}, status=400)
-        _save_presets(payload)
+        with _PRESETS_LOCK:
+            cur = {}
+            if USER_PRESETS_PATH.exists():
+                try:
+                    cur = json.loads(USER_PRESETS_PATH.read_text(encoding="utf-8"))
+                except Exception:
+                    cur = {}
+            cur_rev = int(cur.get("rev") or 0)
+            sent = payload.get("rev")
+            # 서버에 더 새 버전이 있는데 옛 화면(또는 rev 없는 옛 화면)이 보내면 거절 → 최신 블록을 지키고 화면이 합치게 함
+            if cur_rev > 0 and (sent is None or int(sent) < cur_rev):
+                return web.json_response({"error": "stale", "rev": cur_rev}, status=409)
+            payload["rev"] = cur_rev + 1
+            if "last_gen" in cur:                      # 마지막 모델·파라미터는 /mobile_api/last_gen 으로만 바뀜
+                payload["last_gen"] = cur["last_gen"]
+            _backup_user_presets()
+            _save_presets(payload)
+        _sync_presets_to_gdrive()
+        return web.json_response({"status": "ok", "rev": payload["rev"]})
+    except Exception as exc:
+        return web.json_response({"error": str(exc)}, status=500)
+
+
+@routes.post("/mobile_api/last_gen")
+async def post_last_gen(request: web.Request) -> web.Response:
+    """마지막으로 쓴 모델·생성 파라미터만 유저 프리셋 파일에 저장 (블록은 건드리지 않음)"""
+    try:
+        body = await request.json()
+        keep = {}
+        for k, t in (("unet", str), ("sampler", str), ("scheduler", str)):
+            if isinstance(body.get(k), str):
+                keep[k] = body[k][:200]
+        for k in ("steps", "cfg", "seed", "width", "height"):
+            if isinstance(body.get(k), (int, float)) and not isinstance(body.get(k), bool):
+                keep[k] = body[k]
+        with _PRESETS_LOCK:
+            cur = json.loads(USER_PRESETS_PATH.read_text(encoding="utf-8")) if USER_PRESETS_PATH.exists() else {"categories": [], "saved_sets": [], "wildcards": {}}
+            cur["last_gen"] = keep
+            _save_presets(cur)
         _sync_presets_to_gdrive()
         return web.json_response({"status": "ok"})
     except Exception as exc:
         return web.json_response({"error": str(exc)}, status=500)
-
 
 
 @routes.get("/mobile_api/presets_sync")
