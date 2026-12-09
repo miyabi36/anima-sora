@@ -1376,6 +1376,8 @@ monochrome, greyscale, sepia, comic, western comics, (anime screenshot:0.65), cg
     <textarea id="metaPos" readonly rows="6" style="width:100%"></textarea>
     <div class="prompt-bar-head" style="margin:10px 0 4px"><span>UC (부정 프롬프트)</span><button class="mini-btn" onclick="copyMeta('neg')">복사</button></div>
     <textarea id="metaNeg" readonly rows="4" style="width:100%"></textarea>
+    <div class="prompt-bar-head" style="margin:10px 0 4px"><span>생성 설정 (모델 · LoRA · 파라미터)</span><button class="mini-btn" onclick="copyMeta('set')">복사</button></div>
+    <textarea id="metaSet" readonly rows="4" style="width:100%"></textarea>
     <div class="row-2" style="margin-top:12px">
       <button class="mini-btn" style="padding:10px" onclick="closeMetaModal()">닫기</button>
       <button class="mini-btn accent" style="padding:10px" onclick="metaToPromptBox()">프롬프트 칸으로 가져오기</button>
@@ -2917,6 +2919,19 @@ function reuseLastSeed() {
   toast(`시드 ${state.lastSeed} 고정됨`);
 }
 
+// 사진 EXIF에 같이 넣는 생성 설정 한 줄 (A1111 형식): 모델·LoRA·샘플러·시드 등
+function buildSettingsLine(o) {
+  const nm = (x) => String(x || "").split(/[\\/]/).pop().replace(/\.safetensors$/i, "");
+  const loras = (state.loras || []).filter(l => l && l.name).map(l => `${nm(l.name)} ${Number(l.strength).toFixed(2)}`);
+  const parts = [
+    `Steps: ${o.steps}`, `Sampler: ${o.sampler}`, `Schedule type: ${o.scheduler}`, `CFG scale: ${o.cfg}`,
+    `Seed: ${o.seed}`, `Size: ${o.width}x${o.height}`, `Model: ${nm(o.unet)}`, `VAE: ${nm(o.vae)}`, `Text encoder: ${nm(o.clip)}`,
+  ];
+  if (loras.length) parts.push(`LoRA: ${loras.join("; ")}`);
+  if (o.denoise != null && o.denoise < 1) parts.push(`Denoising strength: ${o.denoise}`);
+  if (o.upscale) parts.push("Upscale: RTX x2");
+  return parts.join(", ");
+}
 function buildWorkflowPrompt(seed, posOverride = null, negOverride = null, i2iConfig = null) {
   turboSettingsWarn();
   const assembled = assemblePrompt();
@@ -2999,7 +3014,7 @@ function buildWorkflowPrompt(seed, posOverride = null, negOverride = null, i2iCo
     }
   }
   wf["30"] = state.capabilities.anima_save
-    ? { class_type: "AnimaSaveImage", inputs: { images: finalRef, filename_prefix: buildFilePrefix(seed), format: useWebp ? "webp" : "png", quality: 90, positive: posInput, negative: neg, add_counter: fileOpt("optFileCounter"), drive_stamp: fileOpt("optDriveStamp") } }
+    ? { class_type: "AnimaSaveImage", inputs: { images: finalRef, filename_prefix: buildFilePrefix(seed), format: useWebp ? "webp" : "png", quality: 90, positive: posInput, negative: neg, settings: buildSettingsLine({ steps, sampler, scheduler, cfg, seed, width, height, unet, vae, clip, denoise, upscale: useUpscale }), add_counter: fileOpt("optFileCounter"), drive_stamp: fileOpt("optDriveStamp") } }
     : useWebp
     ? { class_type: "SaveAnimatedWEBP", inputs: { images: finalRef, filename_prefix: buildFilePrefix(seed), fps: 6.0, lossless: false, quality: 90, method: "default" } }
     : { class_type: "SaveImage", inputs: { images: finalRef, filename_prefix: buildFilePrefix(seed) } };
@@ -3685,8 +3700,8 @@ function renderResult(imgInfo, url, fname) {
   (entry ? readPromptMeta(entry.blob) : Promise.resolve(null)).then((p) => {
     if (state.lastImageInfo && state.lastImageInfo.sessKey && state.lastImageInfo.sessKey !== imgInfo.sessKey) return;
     const sm = splitMeta(p);
-    state.lastMeta = { pos: sm.pos, neg: sm.neg, name: fname };
-    metaEl.textContent = `${head} | 프롬프트: ${sm.pos || "(이미지에 저장된 프롬프트 없음)"}${sm.neg ? `\n\nUC: ${sm.neg}` : ""}`;
+    state.lastMeta = { pos: sm.pos, neg: sm.neg, settings: sm.settings, name: fname };
+    metaEl.textContent = `${head} | 프롬프트: ${sm.pos || "(이미지에 저장된 프롬프트 없음)"}${sm.neg ? `\n\nUC: ${sm.neg}` : ""}${sm.settings ? `\n\n설정: ${sm.settings}` : ""}`;
   }).catch(() => { metaEl.textContent = `${head} | 프롬프트: (읽기 실패)`; });
 }
 
@@ -3705,15 +3720,16 @@ function openMetaModal() {
   document.getElementById("metaFile").textContent = m.name || "";
   document.getElementById("metaPos").value = m.pos || "(이미지에 저장된 프롬프트 없음)";
   document.getElementById("metaNeg").value = m.neg || "(UC 없음)";
+  document.getElementById("metaSet").value = m.settings ? m.settings.split(", ").join("\n") : "(이 사진에는 저장된 설정 없음)";
   document.getElementById("metaModal").classList.add("show");
 }
 function closeMetaModal() { document.getElementById("metaModal").classList.remove("show"); }
 async function copyMeta(which) {
   const m = state.lastMeta || {};
-  const t = which === "neg" ? m.neg : m.pos;
+  const t = which === "neg" ? m.neg : which === "set" ? m.settings : m.pos;
   if (!t) { toast("복사할 내용이 없습니다"); return; }
   try { await navigator.clipboard.writeText(t); toast("복사했습니다"); }
-  catch (_) { const el = document.getElementById(which === "neg" ? "metaNeg" : "metaPos"); el.select(); document.execCommand("copy"); toast("복사했습니다"); }
+  catch (_) { const el = document.getElementById(which === "neg" ? "metaNeg" : which === "set" ? "metaSet" : "metaPos"); el.select(); document.execCommand("copy"); toast("복사했습니다"); }
 }
 function metaToPromptBox() {
   const m = state.lastMeta;
@@ -3728,10 +3744,13 @@ function metaToPromptBox() {
 
 /* 저장된 메타 문자열을 긍정 / 부정(UC)으로 나눈다 ("…\nNegative prompt: …" 형식) */
 function splitMeta(text) {
-  const t = String(text || "");
+  let t = String(text || "");
+  let settings = "";
+  const ms = t.match(/\n(Steps: [^\n]*)\s*$/);
+  if (ms) { settings = ms[1].trim(); t = t.slice(0, ms.index); }
   const m = t.match(/\n?Negative prompt:\s*([\s\S]*)$/);
-  if (!m) return { pos: t.trim(), neg: "" };
-  return { pos: t.slice(0, m.index).trim(), neg: m[1].trim() };
+  if (!m) return { pos: t.trim(), neg: "", settings };
+  return { pos: t.slice(0, m.index).trim(), neg: m[1].trim(), settings };
 }
 
 /* 이미지 파일 안에 실제로 저장된 프롬프트 읽기: WebP EXIF UserComment / PNG parameters */
@@ -4615,7 +4634,7 @@ function buildFixWorkflow(seed, f) {
     "118": { class_type: "ImageCompositeMasked", inputs: { destination: ["100", 0], source: ["113", 0], x: f.x, y: f.y, resize_source: false, mask: ["117", 0] } },
   });
   wf["30"] = state.capabilities.anima_save
-    ? { class_type: "AnimaSaveImage", inputs: { images: ["118", 0], filename_prefix: buildFilePrefix(seed) + "_fix", format: useWebp ? "webp" : "png", quality: 90, positive: f.pos, negative: f.neg, add_counter: fileOpt("optFileCounter"), drive_stamp: fileOpt("optDriveStamp") } }
+    ? { class_type: "AnimaSaveImage", inputs: { images: ["118", 0], filename_prefix: buildFilePrefix(seed) + "_fix", format: useWebp ? "webp" : "png", quality: 90, positive: f.pos, negative: f.neg, settings: buildSettingsLine({ steps, sampler, scheduler, cfg, seed, width: f.w, height: f.h, unet, vae, clip, denoise: f.denoise }), add_counter: fileOpt("optFileCounter"), drive_stamp: fileOpt("optDriveStamp") } }
     : { class_type: "SaveImage", inputs: { images: ["118", 0], filename_prefix: buildFilePrefix(seed) + "_fix" } };
   return wf;
 }

@@ -86,6 +86,7 @@ class AnimaSaveImage:
             "optional": {
                 "positive": ("STRING", {"multiline": True, "default": ""}),
                 "negative": ("STRING", {"multiline": True, "default": ""}),
+                "settings": ("STRING", {"multiline": False, "default": ""}),
                 "add_counter": ("BOOLEAN", {"default": True}),
                 "drive_stamp": ("BOOLEAN", {"default": True}),
             },
@@ -96,7 +97,7 @@ class AnimaSaveImage:
     OUTPUT_NODE = True
     CATEGORY = "image/AnimaMobileUI"
 
-    def save(self, images, filename_prefix="anima_random", format="webp", quality=90, positive="", negative="", add_counter=True, drive_stamp=True):
+    def save(self, images, filename_prefix="anima_random", format="webp", quality=90, positive="", negative="", settings="", add_counter=True, drive_stamp=True):
         import numpy as np
         from PIL import Image
         from PIL.PngImagePlugin import PngInfo
@@ -106,6 +107,10 @@ class AnimaSaveImage:
         if neg:
             # A1111 형식: 대부분의 뷰어·태그 리더가 이 줄을 부정 프롬프트로 읽는다
             params = f"{params}\nNegative prompt: {neg}" if params else f"Negative prompt: {neg}"
+        st = " ".join((settings or "").split())
+        if st:
+            # A1111 형식의 마지막 줄: Steps / Sampler / CFG / Seed / Size / Model / LoRA ...
+            params = f"{params}\n{st}" if params else st
         out_dir = folder_paths.get_output_directory()
         h, w = images[0].shape[0], images[0].shape[1]
         full_folder, filename, counter, subfolder, _ = folder_paths.get_save_image_path(filename_prefix, out_dir, w, h)
