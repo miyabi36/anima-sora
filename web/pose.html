@@ -33,6 +33,7 @@ details{margin-bottom:8px}summary{color:var(--mu);cursor:pointer;padding:4px 0}
 #big{touch-action:pan-y pinch-zoom}
 #big .nav{position:absolute;top:42%;background:#0009;color:#fff;border:0;width:38px;height:64px;font-size:30px;padding:0;line-height:1}
 #big .nav.l{left:0;border-radius:0 8px 8px 0}#big .nav.r{right:0;border-radius:8px 0 0 8px}
+#bigre{background:#4c8dff;color:#fff;border:0;border-radius:8px;padding:10px 18px;font-size:15px;font-weight:600;margin:4px 0}#bigre:disabled{background:#3a4258;color:#aab}
 #bign{color:#cfd3dd;font-size:12px}
 #bigp{max-width:96vw;max-height:30vh;overflow:auto;font-size:11px;color:#cfd3dd;white-space:pre-wrap;word-break:break-word;user-select:text;-webkit-user-select:text;padding:0 8px}
 </style></head><body>
@@ -63,7 +64,7 @@ details{margin-bottom:8px}summary{color:var(--mu);cursor:pointer;padding:4px 0}
  </div>
 </header>
 <div id="grid"></div>
-<div id="big" onclick="bigClick()"><button class="nav l" onclick="event.stopPropagation();zoomStep(-1)">‹</button><button class="nav r" onclick="event.stopPropagation();zoomStep(1)">›</button><div id="bign"></div><img id="bigimg"><a id="biga" class="sub" style="color:#fff">길게 눌러 저장</a><div id="bigp" onclick="event.stopPropagation()"></div></div>
+<div id="big" onclick="bigClick()"><button class="nav l" onclick="event.stopPropagation();zoomStep(-1)">‹</button><button class="nav r" onclick="event.stopPropagation();zoomStep(1)">›</button><div id="bign"></div><img id="bigimg"><button id="bigre" onclick="event.stopPropagation();zoomRegen()">이 사진 다시 생성</button><a id="biga" class="sub" style="color:#fff">길게 눌러 저장</a><div id="bigp" onclick="event.stopPropagation()"></div></div>
 <script>
 const BASE = location.pathname.replace(/\/pose\/?$/, "");
 const U = p => BASE + p;
@@ -340,6 +341,7 @@ function paint(cid, pid){
   const pp = $("pp_" + pid); if(pp && s.prompt) pp.textContent = "Positive:" + NL + s.prompt + NL + NL + "Negative:" + NL + s.neg + NL + NL + "seed: " + (s.seed ?? "-");
   t.className = "st " + (s.status === "error" ? "err" : s.status === "running" ? "run" : "");
   t.textContent = s.status === "running" ? "생성 중…" : s.status === "queued" ? "대기열" : s.status === "error" ? s.err : s.status === "done" ? "seed " + s.seed : POSES.find(p => p[0] === pid)[1];
+  if(pid === zoomPid && $("big").style.display === "flex") zoom(pid);
 }
 let zoomPid = null, swipedAt = 0, tx = 0, ty = 0;
 function doneIds(){ const ch = cur(); return POSES.map(p => p[0]).filter(id => ch.st[id].url); }
@@ -358,9 +360,12 @@ document.addEventListener("keydown", e => {
   if($("big").style.display !== "flex") return;
   if(e.key === "ArrowLeft") zoomStep(-1); else if(e.key === "ArrowRight") zoomStep(1); else if(e.key === "Escape") $("big").style.display = "none";
 });
+function zoomRegen(){ if(zoomPid) regen(zoomPid); }
 function zoom(pid){
   const s = cur().st[pid]; if(!s.url) return;
   zoomPid = pid;
+  const busy = s.status === "queued" || s.status === "running", b = $("bigre");
+  b.disabled = busy; b.textContent = s.status === "running" ? "생성 중… (끝나면 바로 교체돼요)" : busy ? "대기 중… (끝나면 바로 교체돼요)" : "이 사진 다시 생성";
   $("bigimg").src = s.url; $("biga").href = s.url; $("biga").download = s.file || (pid + ".webp");
   $("bigp").textContent = s.prompt ? "Positive:" + NL + s.prompt + NL + NL + "Negative:" + NL + s.neg + NL + NL + "seed: " + s.seed : "";
   const ids = doneIds(); $("bign").textContent = (ids.indexOf(pid) + 1) + " / " + ids.length + " · " + pid + (ids.length > 1 ? "  (좌우로 넘기기)" : "");
