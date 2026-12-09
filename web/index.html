@@ -758,6 +758,7 @@ monochrome, greyscale, sepia, comic, western comics, (anime screenshot:0.65), cg
         <div class="search-row">
           <input type="text" id="blockSearch" placeholder="블록 이름·태그 검색" oninput="renderBlocks()" />
         </div>
+        <div class="wizard-steps" id="catSteps" style="margin-bottom:12px"></div>
         <div class="block-grid" id="blockGrid"></div>
         <button class="add-block-btn" onclick="openBlockEditor()"><svg class="ico" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>새 블록 추가 · AI 답 붙여넣기 지원</button>
       </div>
@@ -2247,8 +2248,52 @@ document.addEventListener("pointerdown", (e) => {
   hideAutocomplete();                                        // 목록 밖을 누르면 닫기
 });
 
+// 블록 켜기/끄기 (블록 카드와 '최근 사용' 칩이 같이 씀)
+function toggleBlockActive(b) {
+  pushUndo();
+  b.active = !b.active;
+  if (b.active) {
+    inlineAddBlock(b);
+    pushRecentBlock(b.id);
+    const ucA = (state.inlineMap[b.id] || {}).uc;
+    if (ucA) toast("네거티브에 추가됨: " + ucA);
+  }
+  else if (!inlineRemoveBlock(b)) toast("프롬프트 칸에서 고친 부분이라 자동으로 빼지 못했습니다. 직접 지워 주세요");
+  afterInlineChange();
+  renderWizardSteps(); renderBlocks(); assemblePrompt(); persistPresets();
+}
+
+// 최근 사용 블록 (이 기기 localStorage, 최대 14개)
+const RECENT_LS = "anima_sora_recent_blocks";
+function loadRecentIds() { try { const a = JSON.parse(localStorage.getItem(RECENT_LS) || "[]"); return Array.isArray(a) ? a : []; } catch (e) { return []; } }
+function pushRecentBlock(id) {
+  const a = loadRecentIds().filter(x => x !== id);
+  a.unshift(id);
+  try { localStorage.setItem(RECENT_LS, JSON.stringify(a.slice(0, 14))); } catch (e) {}
+}
+function findBlockById(id) {
+  for (const c of state.presets.categories) { const b = c.blocks.find(x => x.id === id); if (b) return b; }
+  return null;
+}
+
 function renderWizardSteps() {
-  const strip = document.getElementById("wizardSteps");
+  // 위쪽 칸: 최근 사용 블록
+  const rec = document.getElementById("wizardSteps");
+  rec.innerHTML = "";
+  const recBlocks = loadRecentIds().map(findBlockById).filter(Boolean);
+  if (!recBlocks.length) {
+    rec.innerHTML = `<span style="font-size:12px;color:var(--muted)">최근 사용한 블록이 여기에 표시됩니다</span>`;
+  }
+  for (const b of recBlocks) {
+    const btn = document.createElement("button");
+    btn.className = "step-pill" + (b.active ? " current" : "");
+    btn.textContent = b.label;
+    btn.title = b.active ? "눌러서 끄기" : "눌러서 켜기";
+    btn.onclick = () => toggleBlockActive(b);
+    rec.appendChild(btn);
+  }
+  // 검색창 아래: 분류 탭
+  const strip = document.getElementById("catSteps");
   strip.innerHTML = "";
   if (!state.activeCatId && state.presets.categories.length) state.activeCatId = state.presets.categories[0].id;
   for (const cat of state.presets.categories) {
@@ -2324,18 +2369,7 @@ function renderBlocks() {
         </div>
       </div>
     `;
-    card.querySelector('[data-act="toggle"]').onclick = () => {
-      pushUndo();
-      b.active = !b.active;
-      if (b.active) {
-        inlineAddBlock(b);
-        const ucA = (state.inlineMap[b.id] || {}).uc;
-        if (ucA) toast("네거티브에 추가됨: " + ucA);
-      }
-      else if (!inlineRemoveBlock(b)) toast("프롬프트 칸에서 고친 부분이라 자동으로 빼지 못했습니다. 직접 지워 주세요");
-      afterInlineChange();
-      renderWizardSteps(); renderBlocks(); assemblePrompt(); persistPresets();
-    };
+    card.querySelector('[data-act="toggle"]').onclick = () => toggleBlockActive(b);
     card.querySelector('[data-act="fav"]').onclick = () => { b.fav = !b.fav; renderBlocks(); persistPresets(); };
     card.querySelector('[data-act="dec"]').onclick = () => {
       pushUndo(); b.weight = Math.max(0.5, Number(((b.weight || 1) - 0.05).toFixed(2)));
