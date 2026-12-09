@@ -50,6 +50,7 @@ details{margin-bottom:8px}summary{color:var(--mu);cursor:pointer;padding:4px 0}
  <details><summary>모델 · 로라 · 옵션 (모든 탭 공통)</summary>
   <div class="row"><select id="unet"></select><select id="lora"></select></div>
   <div class="row"><input class="full" id="artist" type="text" placeholder="작가 태그"></div>
+  <div class="row" style="display:block"><div class="st" style="margin-bottom:2px">공통 네거티브 (모든 탭·모든 포즈, 포즈별 수정이 있으면 그게 우선)</div><textarea id="neg" style="width:100%;min-height:90px;background:#0e1014;color:#e6e8ee;border:1px solid #2a2f3a;border-radius:6px;padding:6px;font:13px system-ui,sans-serif;box-sizing:border-box;resize:vertical"></textarea><button class="sub" onclick="resetNeg()">네거티브 기본값</button></div>
   <div class="row">
    <label>로라 강도 <input class="num" id="ls" type="number" step="0.05" value="1"></label>
    <label>WebP 품질 <input class="num" id="q" type="number" min="1" max="100" value="90"></label>
@@ -57,7 +58,7 @@ details{margin-bottom:8px}summary{color:var(--mu);cursor:pointer;padding:4px 0}
   </div>
  </details>
  <div class="row">
-  <button onclick="genAll()">전체 생성</button>
+  <button onclick="genTab()">이 탭만 다시 생성</button>
   <button class="sub" onclick="genEveryTab()">모든 탭 전체 생성</button>
   <button class="sub" onclick="genMissing()">미완성만 생성 (모든 탭)</button>
   <button class="sub" onclick="downZip()">이 탭 zip으로 저장</button>
@@ -131,7 +132,7 @@ function loadState(){
 }
 function persist(){ try{ localStorage.setItem(LS2, JSON.stringify(S)); }catch(_){} }
 function saveState(){
-  S.cfg = {unet:$("unet").value, lora:$("lora").value, artist:$("artist").value, ls:$("ls").value, q:$("q").value, up:$("up").checked};
+  S.cfg = {unet:$("unet").value, lora:$("lora").value, artist:$("artist").value, neg:$("neg").value, ls:$("ls").value, q:$("q").value, up:$("up").checked};
   const ch = cur(); if(ch){ ch.name = safeId($("name").value, ch.name); ch.tags = $("tags").value; }
   persist();
 }
@@ -158,7 +159,7 @@ const pick = (list, re) => list.find(n => re.test(n)) || list[0];
 
 async function init(){
   const c = S.cfg;
-  $("artist").value = c.artist; $("ls").value = c.ls; $("q").value = c.q; $("up").checked = !!c.up;
+  $("neg").value = c.neg || NEG; $("artist").value = c.artist; $("ls").value = c.ls; $("q").value = c.q; $("up").checked = !!c.up;
   try{
     info.unets = (await jget("/object_info/UNETLoader")).UNETLoader.input.required.unet_name[0];
     info.loras = (await jget("/object_info/LoraLoaderModelOnly")).LoraLoaderModelOnly.input.required.lora_name[0];
@@ -170,7 +171,7 @@ async function init(){
   fill($("unet"), info.unets, c.unet, /turbo/i);
   fill($("lora"), info.loras, c.lora, /sparklin/i);
   if(!info.rtx){ $("up").disabled = true; $("up").parentElement.style.opacity = .5; }
-  ["name","tags","artist","unet","lora","ls","q","up"].forEach(i => {
+  ["name","tags","artist","neg","unet","lora","ls","q","up"].forEach(i => {
     $(i).addEventListener("change", () => { saveState(); if(i === "name") $("name").value = cur().name; renderTabs(); });
     $(i).addEventListener("input", () => { showFull(); refreshOv(); });
   });
@@ -205,12 +206,14 @@ function renderAll(){
 
 // ---------- 프롬프트 ----------
 const safeId = (n, fb) => (String(n || "").toLowerCase().replace(/[^a-z0-9_-]/g, "") || fb || "char");
+function negCommon(){ return ($("neg").value || "").split(NL).join(" ").replace(/ +/g, " ").trim() || NEG; }
+function resetNeg(){ $("neg").value = NEG; saveState(); showFull(); refreshOv(); }
 function composed(ch, pose, tags){
   return dedupeTags(["solo, 1girl", $("artist").value, tags === undefined ? ch.tags : tags, poseText(ch, pose), STYLE].map(s => s.trim()).filter(Boolean).join(", "));
 }
 function fullPrompt(ch, pose, tags){
   const o = (ch.ov || {})[pose[0]] || {};
-  return {pos: o.pos || composed(ch, pose, tags), neg: o.neg || NEG, cp: !!o.pos, cn: !!o.neg};
+  return {pos: o.pos || composed(ch, pose, tags), neg: o.neg || negCommon(), cp: !!o.pos, cn: !!o.neg};
 }
 function promptText(pose){ return fullPrompt(cur(), pose, $("tags").value).pos; }
 function showFull(pose){
@@ -337,7 +340,11 @@ async function genEveryTab(){
   if(!confirm(`모든 탭(${tabs.map(c => c.name).join(", ")}) 전체 생성: 최대 ${n}장을 서버 큐에 제출해요.` + (skipped ? NL + `캐릭터 태그가 빈 탭 ${skipped}개는 건너뛰어요.` : ""))) return;
   enqueueJobs(tabs.flatMap(c => POSES.map(p => [c, p[0]])));
 }
-const genAll = () => enqueue(POSES.map(p => p[0]));
+function genTab(){
+  saveState(); const ch = cur(), n = POSES.filter(p => ch.st[p[0]].url).length;
+  if(n && !confirm(`"${ch.name}" 탭 ${POSES.length}장을 모두 다시 생성해요.${NL}이미 있는 사진 ${n}장은 새 사진으로 교체돼요.`)) return;
+  enqueue(POSES.map(p => p[0]));
+}
 async function genMissing(){
   saveState();
   const list = [];
@@ -397,7 +404,7 @@ function saveOv(pid, src){
   const pe = src === "big" ? $("bigpos") : $("ovp_" + pid), ne = src === "big" ? $("bigneg") : $("ovn_" + pid);
   const pos = clean1(pe.value), neg = clean1(ne.value), base = composed(ch, pose, $("tags").value), o = {};
   if(pos && pos !== base) o.pos = pos;
-  if(neg && neg !== NEG) o.neg = neg;
+  if(neg && neg !== negCommon()) o.neg = neg;
   ch.ov = ch.ov || {};
   if(o.pos || o.neg) ch.ov[pid] = o; else delete ch.ov[pid];
   persist(); refreshOv(); showFull(pose);
