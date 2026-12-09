@@ -59,6 +59,17 @@ def _prune_ui_cache() -> None:
         pass
 
 
+CLOUD_SAVE_PATH = EXT_DIR / "cloud_save.json"
+
+
+def _cloud_save_on() -> bool:
+    """클라우드(구글 드라이브) 저장 스위치. 꺼져 있는 동안 만든 사진은 업로드하지 않는다. 기본 켜짐."""
+    try:
+        return bool(json.loads(CLOUD_SAVE_PATH.read_text(encoding="utf-8")).get("on", True))
+    except Exception:
+        return True
+
+
 class AnimaSaveImage:
     """다이나믹 프롬프트가 풀린 최종 긍정 프롬프트만 메타데이터로 저장하는 저장 노드.
     워크플로·{a|b}·__와일드카드__ 원문은 저장하지 않으며 --disable-metadata 와 무관하게 동작한다."""
@@ -110,6 +121,15 @@ class AnimaSaveImage:
                 while os.path.exists(os.path.join(full_folder, fname)):
                     fname = f"{filename}-{k}.{ext}"; k += 1
             path = os.path.join(full_folder, fname)
+            if not _cloud_save_on():
+                # 클라우드 저장 꺼짐: 업로드 감시자가 이 사진을 올리지 않고 건너뛰게 표식 (사이트 캐시에만 남음)
+                try:
+                    _skip = Path("/dev/shm/.anima_skipupload") if Path("/dev/shm").is_dir() else Path(tempfile.gettempdir()) / ".anima_skipupload"
+                    _skip.mkdir(parents=True, exist_ok=True)
+                    (_skip / fname).touch()
+                    (_skip / Path(fname).with_suffix(".webp").name).touch()
+                except Exception:
+                    pass
             if not drive_stamp:
                 # 업로드 감시자에게 "드라이브 이름에 시각을 붙이지 말 것"을 알리는 표식
                 try:
@@ -2243,6 +2263,22 @@ async def post_last_gen(request: web.Request) -> web.Response:
             _save_presets(cur)
         _sync_presets_to_gdrive()
         return web.json_response({"status": "ok"})
+    except Exception as exc:
+        return web.json_response({"error": str(exc)}, status=500)
+
+
+@routes.get("/mobile_api/cloud_save")
+async def get_cloud_save(request: web.Request) -> web.Response:
+    drive = _rclone_base_cmd() is not None and bool(os.environ.get("ANIMA_RCLONE_TARGET", "").strip())
+    return web.json_response({"on": _cloud_save_on(), "drive": drive})
+
+
+@routes.post("/mobile_api/cloud_save")
+async def post_cloud_save(request: web.Request) -> web.Response:
+    try:
+        body = await request.json()
+        CLOUD_SAVE_PATH.write_text(json.dumps({"on": bool(body.get("on"))}), encoding="utf-8")
+        return web.json_response({"on": _cloud_save_on()})
     except Exception as exc:
         return web.json_response({"error": str(exc)}, status=500)
 

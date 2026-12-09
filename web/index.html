@@ -562,6 +562,7 @@
     .seg-bar:has(> .seg-b:nth-child(5)) .seg-b { min-width: 0; }
   }
   .pill-btn.ref-on { color: var(--accent); border-color: var(--accent); }
+  .pill-btn.cloud-off { color: var(--muted); text-decoration: line-through; }
   .fname-preview { font-family: var(--mono); font-size: 12px; color: var(--muted); margin-top: 8px; word-break: break-all; line-height: 1.5; }
   /* 되돌릴 수 없는 드문 동작(서버 완전 종료)은 평소에도 빨강 */
   .mini-btn.danger.danger-strong { color: var(--danger); border-color: var(--danger); }
@@ -633,7 +634,7 @@
       <span id="statusText" style="font-size:12px;color:var(--muted);white-space:nowrap">연결 중</span>
       <button class="pill-btn" onclick="openAitagModal()" id="btnAitag">AI TAG</button>
       <button class="pill-btn" id="btnRefMode" onclick="openRefModal()">레퍼런스</button>
-      <button class="pill-btn" onclick="openSavedSetsModal()">프리셋</button>
+      <button class="pill-btn" id="btnCloud" onclick="toggleCloudSave()">클라우드 저장</button>
     </div>
   </header>
 
@@ -2509,6 +2510,29 @@ async function doPersistPresets(retry = true) {
 }
 
 // Saved Sets
+// 클라우드 저장 스위치: 끄면 그 동안 만든 사진은 사이트 캐시에만 남고 드라이브에 올라가지 않음
+let cloudSaveOn = true;
+function paintCloudBtn() {
+  const b = document.getElementById("btnCloud"); if (!b) return;
+  b.textContent = cloudSaveOn ? "클라우드 저장 ON" : "클라우드 저장 OFF";
+  b.classList.toggle("ref-on", cloudSaveOn);
+  b.classList.toggle("cloud-off", !cloudSaveOn);
+}
+async function loadCloudSave() {
+  try { const d = await (await fetch(apiUrl("/mobile_api/cloud_save"), { cache: "no-store" })).json(); cloudSaveOn = !!d.on; } catch (_) {}
+  paintCloudBtn();
+}
+async function toggleCloudSave() {
+  const want = !cloudSaveOn;
+  try {
+    const d = await (await fetch(apiUrl("/mobile_api/cloud_save"), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ on: want }) })).json();
+    cloudSaveOn = !!d.on;
+  } catch (_) { toast("저장 실패"); return; }
+  paintCloudBtn();
+  toast(cloudSaveOn ? "클라우드 저장 ON · 지금부터 만든 사진을 드라이브에 올립니다" : "클라우드 저장 OFF · 사진은 사이트 캐시에만 저장됩니다");
+}
+loadCloudSave();
+
 function openSavedSetsModal() { renderSavedSets(); document.getElementById("setsModal").classList.add("show"); }
 function closeSavedSetsModal() { document.getElementById("setsModal").classList.remove("show"); }
 function renderSavedSets() {
