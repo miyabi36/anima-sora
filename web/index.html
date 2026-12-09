@@ -703,13 +703,12 @@ monochrome, greyscale, sepia, comic, western comics, (anime screenshot:0.65), cg
         </div>
         <div class="opt-panel" id="optPanel" style="display:none"></div>
         <details class="free-save-details" id="freeModeCard">
-          <summary>직접 입력을 블록·프리셋으로 저장</summary>
+          <summary>직접 입력을 블록으로 저장</summary>
           <div class="free-save">
             <input type="text" id="freeBlockName" placeholder="블록 이름" />
             <select id="freeBlockCat" aria-label="저장할 분류"></select>
             <label style="display:flex;gap:6px;align-items:center;font-size:12px;color:var(--muted)"><input type="checkbox" id="freeBlockLora" checked /> 선택한 LoRA도 같이 저장</label>
             <button class="mini-btn accent" onclick="saveFreeAsBlock()">블록으로 저장</button>
-            <button class="mini-btn" onclick="saveFreeAsSet()">조합 프리셋으로 저장</button>
           </div>
         </details>
       </div>
