@@ -2515,7 +2515,10 @@ function saveBlockFromModal() {
   if (!cat) return;
   pushUndo();
   if (id) {
-    const t = cat.blocks.find(b => b.id === id);
+    // 검색 결과에서 다른 분류의 블록을 고친 경우도 있으므로 모든 분류에서 찾는다
+    let t = null;
+    for (const c of state.presets.categories) { t = c.blocks.find(b => b.id === id); if (t) break; }
+    if (!t) { toast("고칠 블록을 찾지 못했습니다. 새로고침 후 다시 해 주세요"); return; }
     if (t) {
       t.label = label; t.tags = tags; t.uc = uc; t.landscape_tags = landscape_tags;
       if (document.getElementById("editBlockLoraSave").checked) { const sn = currentLoraSnapshot(); if (sn.length) t.loras = sn; else delete t.loras; }
@@ -2566,7 +2569,8 @@ async function doPersistPresets(retry = true) {
       return doPersistPresets(false);
     }
     if (res.ok) { const j = await res.json().catch(() => ({})); if (j.rev != null) state.presets.rev = j.rev; }
-  } catch (_) {}
+    else toast("프리셋 서버 저장 실패 (" + res.status + ") · 연결을 확인하세요");
+  } catch (_) { toast("프리셋 서버 저장 실패 · 연결을 확인하세요"); }
 }
 
 // Saved Sets
