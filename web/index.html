@@ -562,6 +562,9 @@
     .seg-bar:has(> .seg-b:nth-child(5)) .seg-b { min-width: 0; }
   }
   .pill-btn.ref-on { color: var(--accent); border-color: var(--accent); }
+  #authBanner { display: none; position: sticky; top: 0; z-index: 60; background: #7a1f1f; color: #fff; padding: 8px 12px; font-size: 13px; text-align: center; }
+  #authBanner.show { display: block; }
+  #authBanner button { margin-left: 8px; padding: 3px 10px; border-radius: 12px; border: 1px solid rgba(255,255,255,.5); background: transparent; color: #fff; font-size: 12px; }
   .pill-btn.cloud-off { color: var(--muted); text-decoration: line-through; }
   .fname-preview { font-family: var(--mono); font-size: 12px; color: var(--muted); margin-top: 8px; word-break: break-all; line-height: 1.5; }
   /* 되돌릴 수 없는 드문 동작(서버 완전 종료)은 평소에도 빨강 */
@@ -633,6 +636,7 @@
 </head>
 <body>
 <div class="app">
+  <div id="authBanner">구글 드라이브 로그인이 끊겼어요. Google 로그인 다시 하세요. 그때까지 사진·프리셋이 드라이브에 올라가지 않아요.<button onclick="switchTab('settings', document.querySelector('nav.tabs button[data-tab=settings]'))">다시 로그인</button></div>
   <header>
     <div class="brand">
       <span class="dot" id="statusDot"></span>
@@ -5673,6 +5677,15 @@ loadWildcardData();
   };
   box.addEventListener("pointerup", up); box.addEventListener("pointercancel", up);
 })();
+
+// 구글 로그인 끊김 경고 (1분마다 확인)
+async function checkAuthState() {
+  try {
+    const d = await (await fetch(apiUrl("/mobile_api/gdrive/auth_state"), { cache: "no-store" })).json();
+    document.getElementById("authBanner").classList.toggle("show", !!d.bad);
+  } catch (_) {}
+}
+setTimeout(checkAuthState, 3000); setInterval(checkAuthState, 60000);
 </script>
 </body>
 </html>

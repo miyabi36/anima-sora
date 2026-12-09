@@ -2283,6 +2283,43 @@ async def post_cloud_save(request: web.Request) -> web.Response:
         return web.json_response({"error": str(exc)}, status=500)
 
 
+_AUTH_BAD_RE = re.compile(r"invalid_grant|couldn.?t fetch token|cannot fetch token|token has been expired|token expired|unauthorized_client|invalid_client|oauth2:|401 unauthorized|authError", re.I)
+_AUTH_PROBE = {"bad": False, "at": 0.0, "running": False}
+
+
+def _auth_probe_run() -> None:
+    """드라이브에 가볍게 접속해 로그인 토큰이 살아 있는지 확인 (10분에 한 번, 백그라운드)"""
+    cmd = _rclone_base_cmd()
+    target = os.environ.get("ANIMA_RCLONE_TARGET", "").strip().rstrip("/")
+    try:
+        r = subprocess.run(cmd + ["lsf", target, "--max-depth", "1", "--dirs-only"],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=45)
+        err = (r.stderr or b"").decode("utf-8", "replace")
+        _AUTH_PROBE["bad"] = r.returncode != 0 and bool(_AUTH_BAD_RE.search(err))
+    except Exception:
+        pass
+    finally:
+        _AUTH_PROBE.update(at=time.time(), running=False)
+
+
+@routes.get("/mobile_api/gdrive/auth_state")
+async def get_gdrive_auth_state(request: web.Request) -> web.Response:
+    """구글 로그인(토큰)이 끊겼는지: 최근 업로드/프리셋 저장 오류 + 10분 간격 점검"""
+    if not (_rclone_base_cmd() and os.environ.get("ANIMA_RCLONE_TARGET", "").strip()):
+        return web.json_response({"enabled": False, "bad": False})
+    bad = bool(_PRESET_SYNC.get("ok") is False and _AUTH_BAD_RE.search(_PRESET_SYNC.get("err", "") or ""))
+    try:
+        st = json.loads(Path("/dev/shm/.anima_cloud_status.json").read_text(encoding="utf-8"))
+        if st.get("last_error") and _AUTH_BAD_RE.search(st["last_error"]):
+            bad = True
+    except Exception:
+        pass
+    if time.time() - _AUTH_PROBE["at"] > 600 and not _AUTH_PROBE["running"]:
+        _AUTH_PROBE["running"] = True
+        threading.Thread(target=_auth_probe_run, daemon=True).start()
+    return web.json_response({"enabled": True, "bad": bad or _AUTH_PROBE["bad"]})
+
+
 @routes.get("/mobile_api/presets_sync")
 async def presets_sync_status(request: web.Request) -> web.Response:
     return web.json_response({"enabled": _rclone_base_cmd() is not None and bool(os.environ.get("ANIMA_RCLONE_TARGET", "").strip()), **_PRESET_SYNC})
