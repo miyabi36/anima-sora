@@ -131,6 +131,16 @@ function saveState(){
   persist();
 }
 const cur = () => S.chars.find(c => c.id === S.active);
+function dedupeTags(str){
+  const seen = new Set(), out = [];
+  for(const raw of String(str).split(",")){
+    const t = raw.trim(); if(!t) continue;
+    const k = t.toLowerCase().replace(/_/g, " ").replace(/ +/g, " ");
+    if(seen.has(k)) continue;
+    seen.add(k); out.push(t);
+  }
+  return out.join(", ");
+}
 const poseText = (ch, pose) => { const v = ch && ch.pp && ch.pp[pose[0]]; return (v && v.trim()) ? v.trim() : pose[2]; };
 const byId = id => S.chars.find(c => c.id === id);
 
@@ -190,7 +200,7 @@ function renderAll(){
 // ---------- 프롬프트 ----------
 const safeId = (n, fb) => (String(n || "").toLowerCase().replace(/[^a-z0-9_-]/g, "") || fb || "char");
 function promptText(pose){
-  return ["solo, 1girl", $("artist").value, $("tags").value, poseText(cur(), pose), STYLE].map(s => s.trim()).filter(Boolean).join(", ");
+  return dedupeTags(["solo, 1girl", $("artist").value, $("tags").value, poseText(cur(), pose), STYLE].map(s => s.trim()).filter(Boolean).join(", "));
 }
 function showFull(pose){
   if(pose) shownPose = pose;
@@ -199,7 +209,7 @@ function showFull(pose){
 }
 function buildWf(ch, pose, seed){
   const q = Math.max(1, Math.min(100, +$("q").value || 90));
-  const text = ["solo, 1girl", $("artist").value, ch.tags, poseText(ch, pose), STYLE].map(s => s.trim()).filter(Boolean).join(", ");
+  const text = dedupeTags(["solo, 1girl", $("artist").value, ch.tags, poseText(ch, pose), STYLE].map(s => s.trim()).filter(Boolean).join(", "));
   lastText = text;
   const prefix = `chars/${safeId(ch.name)}/${pose[0]}`;
   const wf = {
