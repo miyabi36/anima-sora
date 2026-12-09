@@ -33,7 +33,7 @@ details{margin-bottom:8px}summary{color:var(--mu);cursor:pointer;padding:4px 0}
   <input class="nm" id="name" type="text" placeholder="캐릭터 이름">
   <input class="full" id="tags" type="text" placeholder="캐릭터 태그 (예: w (arknights), arknights, white hair, short hair, horns, red eyes)" style="flex:1 1 220px">
  </div>
- <div class="row"><input class="full" id="extra" type="text" placeholder="추가 태그 (옷 고정 등, 선택)"></div>
+ <div class="row" style="display:block"><div class="st" style="margin-bottom:2px">모델에 전달되는 전체 프롬프트</div><div class="pt" id="fullp" style="max-height:160px"></div></div>
  <details><summary>모델 · 로라 · 옵션</summary>
   <div class="row"><select id="unet"></select><select id="lora"></select></div>
   <div class="row"><input class="full" id="artist" type="text" placeholder="작가 태그"></div>
@@ -95,7 +95,7 @@ const st = {}; // id -> {status, url, seed, err}
 let Q = [], running = false, info = {};
 
 function saveCfg(){
-  localStorage.setItem(LS, JSON.stringify({name:$("name").value,tags:$("tags").value,extra:$("extra").value,artist:$("artist").value,
+  localStorage.setItem(LS, JSON.stringify({name:$("name").value,tags:$("tags").value,artist:$("artist").value,
     unet:$("unet").value,lora:$("lora").value,ls:$("ls").value,q:$("q").value,up:$("up").checked}));
 }
 function loadCfg(){ try{return JSON.parse(localStorage.getItem(LS)||"{}")}catch(_){return {}} }
@@ -106,7 +106,6 @@ async function init(){
   const c = loadCfg();
   $("name").value = c.name ?? "w";
   $("tags").value = c.tags ?? "w (arknights), arknights, white hair, short hair, horns, red eyes";
-  $("extra").value = c.extra ?? "";
   $("artist").value = c.artist ?? "(@mignon), (@sushispin)";
   $("ls").value = c.ls ?? 1; $("q").value = c.q ?? 90; $("up").checked = !!c.up;
   try{
@@ -120,7 +119,8 @@ async function init(){
   fill($("unet"), info.unets, c.unet, /turbo/i);
   fill($("lora"), info.loras, c.lora, /sparklin/i);
   if(!info.rtx){ $("up").disabled = true; $("up").parentElement.style.opacity=.5; }
-  ["name","tags","extra","artist","unet","lora","ls","q","up"].forEach(i => $(i).addEventListener("change", saveCfg));
+  ["name","tags","artist","unet","lora","ls","q","up"].forEach(i => { $(i).addEventListener("change", saveCfg); $(i).addEventListener("input", () => showFull()); });
+  showFull();
 }
 function fill(sel, list, cur, prefer){
   sel.innerHTML = list.map(n => `<option>${n}</option>`).join("");
@@ -128,10 +128,19 @@ function fill(sel, list, cur, prefer){
 }
 function pick(list, re){ return list.find(n => re.test(n)) || list[0]; }
 
-let lastText = "";
+let lastText = "", shownPose = null;
+const NL = String.fromCharCode(10);
+function promptText(pose){
+  return ["solo, 1girl", $("artist").value, $("tags").value, pose[2], STYLE].map(s => s.trim()).filter(Boolean).join(", ");
+}
+function showFull(pose){
+  if(pose) shownPose = pose;
+  const p = shownPose || POSES[0];
+  $("fullp").textContent = "[" + p[0] + " 포즈 기준]" + NL + "Positive:" + NL + promptText(p) + NL + NL + "Negative:" + NL + NEG;
+}
 function buildWf(pose, seed){
   const q = Math.max(1, Math.min(100, +$("q").value || 90));
-  const text = ["solo, 1girl", $("artist").value, $("tags").value, $("extra").value, pose[2], STYLE].map(s => s.trim()).filter(Boolean).join(", ");
+  const text = promptText(pose);
   lastText = text;
   const idx = String(POSES.indexOf(pose)+1).padStart(2,"0");
   const name = ($("name").value || "char").replace(/[^\w\-가-힣 ]/g, "").trim() || "char";
@@ -165,7 +174,7 @@ async function runOne(pose){
   s.status = "running"; s.err = ""; paint(id);
   const seed = Math.floor(Math.random()*1e14);
   const wf = buildWf(pose, seed);
-  s.prompt = lastText; s.neg = NEG; paint(id);
+  s.prompt = lastText; s.neg = NEG; showFull(pose); paint(id);
   const r = await fetch(U("/prompt"), {method:"POST", headers:{"Content-Type":"application/json"},
     body: JSON.stringify({prompt: wf, client_id: "pose-"+Math.random().toString(36).slice(2)})});
   const d = await r.json();
