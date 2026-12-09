@@ -2245,16 +2245,18 @@ function renderWizardSteps() {
 function renderBlocks() {
   const grid = document.getElementById("blockGrid");
   grid.innerHTML = "";
-  const cat = state.presets.categories.find(c => c.id === state.activeCatId);
-  if (!cat) return;
+  const curCat = state.presets.categories.find(c => c.id === state.activeCatId);
+  if (!curCat) return;
   const q = (document.getElementById("blockSearch").value || "").trim().toLowerCase();
 
-  // Favorites float to the top
-  const sorted = [...cat.blocks].sort((a, b) => (b.fav ? 1 : 0) - (a.fav ? 1 : 0));
+  // 검색어가 있으면 분류와 상관없이 모든 분류의 블록에서 찾는다 (지금 보는 분류가 먼저)
+  const cats = q ? [curCat, ...state.presets.categories.filter(c => c !== curCat)] : [curCat];
+  const items = [];
+  for (const c of cats) for (const blk of [...c.blocks].sort((x, y) => (y.fav ? 1 : 0) - (x.fav ? 1 : 0))) items.push({ b: blk, cat: c });
 
   const clampCandidates = [];
 
-  for (const b of sorted) {
+  for (const { b, cat } of items) {
     if (q && !(b.label.toLowerCase().includes(q) || (b.tags || "").toLowerCase().includes(q) || (b.desc || "").toLowerCase().includes(q))) continue;
     const card = document.createElement("div");
     card.className = "block-card" + (b.active ? " on" : "");
@@ -2278,6 +2280,7 @@ function renderBlocks() {
             <div class="block-title">
               <span class="block-check">${b.active ? '<svg class="ico ico-sm" style="width:12px;height:12px;stroke-width:2.4" viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg>' : ""}</span>
               <span>${escapeHtml(b.label)}</span>
+              ${q && cat !== curCat ? `<span class="badge">${escapeHtml(cat.name || cat.id)}</span>` : ""}
               ${badges}
             </div>
           </div>
