@@ -621,6 +621,13 @@
   @media (min-width: 768px) {
     .right-scroll .result-stage { flex: none; height: calc(100dvh - 264px); min-height: 360px; }
   }
+  /* 큰 화면 보기 (결과 사진을 누르면 열림 · 핀치/휠 확대 · 드래그 이동 · 두 번 탭 확대) */
+  #imgViewer { position: fixed; inset: 0; z-index: 9999; background: rgba(0,0,0,0.94); display: none; touch-action: none; overflow: hidden; }
+  #imgViewer.show { display: block; }
+  #imgViewer img { position: absolute; left: 50%; top: 50%; max-width: 100vw; max-height: 100dvh; transform-origin: 0 0; user-select: none; -webkit-user-drag: none; will-change: transform; }
+  #imgViewer .iv-x { position: absolute; top: max(12px, env(safe-area-inset-top)); right: 12px; z-index: 2; width: 44px; height: 44px; border-radius: 22px; border: 1px solid rgba(255,255,255,.25); background: rgba(30,30,34,.7); color: #fff; font-size: 22px; line-height: 1; }
+  #imgViewer .iv-hint { position: absolute; bottom: max(14px, env(safe-area-inset-bottom)); left: 0; right: 0; text-align: center; color: rgba(255,255,255,.55); font-size: 12px; pointer-events: none; }
+  .result-stage > img { cursor: zoom-in; }
 </style>
 </head>
 <body>
@@ -1406,6 +1413,7 @@ monochrome, greyscale, sepia, comic, western comics, (anime screenshot:0.65), cg
 <div class="ac-list" id="acList"></div>
 <div class="toast" id="toast"></div>
 
+<div id="imgViewer"><button class="iv-x" aria-label="닫기">✕</button><img alt="" /><div class="iv-hint">두 손가락으로 확대 · 두 번 탭 · 바깥 탭하면 닫힘</div></div>
 <script>
 const COMFY_BASE = window.location.pathname.replace(/\/(mobile|ipad)\/?$/, "");
 const apiUrl = (path) => `${COMFY_BASE}${path}`;
@@ -5602,6 +5610,68 @@ function waitForRestartAndReload() {
 
 bootstrap();
 loadWildcardData();
+
+/* ---- 큰 화면 보기: 결과 사진 터치 → 확대 뷰어 ---- */
+(function () {
+  const box = document.getElementById("imgViewer"), img = box.querySelector("img"), xbtn = box.querySelector(".iv-x");
+  let s = 1, tx = 0, ty = 0, base = 1, nw = 0, nh = 0;
+  const pts = new Map(); let pinch0 = null, drag0 = null, moved = false, lastTap = 0;
+  const apply = () => { img.style.transform = `translate(${tx}px,${ty}px) scale(${s})`; };
+  function fit() {
+    const W = innerWidth, H = innerHeight; nw = img.naturalWidth || 1; nh = img.naturalHeight || 1;
+    base = Math.min(W / nw, H / nh); img.style.maxWidth = "none"; img.style.maxHeight = "none";
+    img.style.width = nw * base + "px"; img.style.height = nh * base + "px";
+    s = 1; tx = -nw * base / 2; ty = -nh * base / 2; apply();
+  }
+  function zoomAt(cx, cy, ns) {
+    ns = Math.max(1, Math.min(ns, 8));
+    const k = ns / s, ox = innerWidth / 2, oy = innerHeight / 2;           // 이미지 원점은 화면 중앙
+    tx = (cx - ox) - ((cx - ox) - tx) * k; ty = (cy - oy) - ((cy - oy) - ty) * k; s = ns;
+    if (s === 1) { tx = -nw * base / 2; ty = -nh * base / 2; }
+    apply();
+  }
+  function open(src) {
+    img.onload = fit; img.src = src; box.classList.add("show"); if (img.complete && img.naturalWidth) fit();
+    history.pushState({ iv: 1 }, "");
+  }
+  function close(fromPop) { if (!box.classList.contains("show")) return; box.classList.remove("show"); img.removeAttribute("src"); if (!fromPop && history.state && history.state.iv) history.back(); }
+  window.addEventListener("popstate", () => close(true));
+  xbtn.onclick = () => close();
+  document.addEventListener("keydown", e => { if (e.key === "Escape") close(); });
+  document.getElementById("resultStage").addEventListener("click", e => {
+    const t = e.target; if (!(t instanceof HTMLImageElement) || !t.src || t.classList.contains("is-preview")) return;
+    open(t.src);
+  });
+  box.addEventListener("wheel", e => { e.preventDefault(); zoomAt(e.clientX, e.clientY, s * (e.deltaY < 0 ? 1.2 : 1 / 1.2)); }, { passive: false });
+  box.addEventListener("pointerdown", e => {
+    if (e.target === xbtn) return;
+    box.setPointerCapture(e.pointerId); pts.set(e.pointerId, [e.clientX, e.clientY]); moved = false;
+    if (pts.size === 2) { const [a, b] = [...pts.values()]; pinch0 = { d: Math.hypot(a[0] - b[0], a[1] - b[1]), s }; drag0 = null; }
+    else drag0 = { x: e.clientX, y: e.clientY, tx, ty };
+  });
+  box.addEventListener("pointermove", e => {
+    if (!pts.has(e.pointerId)) return; pts.set(e.pointerId, [e.clientX, e.clientY]);
+    if (pts.size === 2 && pinch0) {
+      const [a, b] = [...pts.values()]; moved = true;
+      zoomAt((a[0] + b[0]) / 2, (a[1] + b[1]) / 2, pinch0.s * Math.hypot(a[0] - b[0], a[1] - b[1]) / pinch0.d);
+    } else if (drag0 && s > 1) {
+      const dx = e.clientX - drag0.x, dy = e.clientY - drag0.y;
+      if (Math.abs(dx) + Math.abs(dy) > 4) moved = true;
+      tx = drag0.tx + dx; ty = drag0.ty + dy; apply();
+    } else if (drag0 && Math.abs(e.clientX - drag0.x) + Math.abs(e.clientY - drag0.y) > 6) moved = true;
+  });
+  const up = e => {
+    if (!pts.has(e.pointerId)) return; pts.delete(e.pointerId); pinch0 = null;
+    if (pts.size === 1) { const [x, y] = [...pts.values()][0]; drag0 = { x, y, tx, ty }; return; }
+    drag0 = null;
+    if (pts.size === 0 && !moved && e.type === "pointerup") {
+      const now = Date.now();
+      if (now - lastTap < 300) { lastTap = 0; s > 1 ? zoomAt(e.clientX, e.clientY, 1) : zoomAt(e.clientX, e.clientY, 2.5); }
+      else { lastTap = now; setTimeout(() => { if (lastTap && Date.now() - lastTap >= 290 && s === 1) { lastTap = 0; close(); } }, 300); }
+    }
+  };
+  box.addEventListener("pointerup", up); box.addEventListener("pointercancel", up);
+})();
 </script>
 </body>
 </html>
