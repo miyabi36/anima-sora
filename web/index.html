@@ -4342,6 +4342,7 @@ function restoreDraftPrompts() {
   draftRestored = true;
   if (!d) return;
   for (const id of DRAFT_FIELDS) {
+    if (id === "freePositive" || id === "negativePrompt") continue;   // 프롬프트·UC 칸은 새로고침하면 매번 새로 시작
     const el = document.getElementById(id);
     if (el && typeof d[id] === "string") el.value = d[id];
   }
@@ -4658,6 +4659,12 @@ document.addEventListener("input", (e) => { if (e.target && (e.target.id === "in
 document.addEventListener("change", (e) => { if (e.target && (e.target.id === "inpWidth" || e.target.id === "inpHeight")) { syncEmptyFrame(); renderRatioPickers(); } });
 renderRatioPickers();
 
+// 새로고침하면 프롬프트 칸은 비우고 시작: 켜져 있던 블록도 모두 끄고 칸과 짝이 맞는 기록(inlineMap)도 지운다
+function resetPromptOnLoad() {
+  for (const c of state.presets.categories) for (const b of c.blocks) b.active = false;
+  state.inlineMap = {};
+  saveInlineMap();
+}
 async function bootstrap() {
   try {
     const data = await (await fetch(apiUrl("/mobile_api/bootstrap"))).json();
@@ -4692,7 +4699,7 @@ async function bootstrap() {
 
     try { const k = localStorage.getItem("anima_sora_civitai_key"); if (k) document.getElementById("loraCivitaiKey").value = k; } catch (_) {}
     applyBatchMax();
-    restoreLoras(); renderWizardSteps(); renderBlocks(); renderLoras(); assemblePrompt(); restoreDraftPrompts(); migrateInlineOnce(); autoGrowPrompt(); loadFnameSettings(); loadGeminiSettings(); ["optRefActive", "optRefLikeness"].forEach(id => { const e = document.getElementById(id); if (e) e.checked = false; }); updateRefButton(); assemblePrompt(); connectWebSocket(); syncEmptyFrame(); fillFreeBlockCats(); gauthRefresh(); raInit(); loadOptToggle();
+    resetPromptOnLoad(); restoreLoras(); renderWizardSteps(); renderBlocks(); renderLoras(); assemblePrompt(); restoreDraftPrompts(); migrateInlineOnce(); autoGrowPrompt(); loadFnameSettings(); loadGeminiSettings(); ["optRefActive", "optRefLikeness"].forEach(id => { const e = document.getElementById(id); if (e) e.checked = false; }); updateRefButton(); assemblePrompt(); connectWebSocket(); syncEmptyFrame(); fillFreeBlockCats(); gauthRefresh(); raInit(); loadOptToggle();
   } catch (e) {
     setStatus("err", "서버 연결 실패"); toast("초기화 실패");
   }
