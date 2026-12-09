@@ -56,6 +56,7 @@ details{margin-bottom:8px}summary{color:var(--mu);cursor:pointer;padding:4px 0}
  </details>
  <div class="row">
   <button onclick="genAll()">전체 생성</button>
+  <button class="sub" onclick="genEveryTab()">모든 탭 전체 생성</button>
   <button class="sub" onclick="genSel()">선택한 것만</button>
   <button class="sub" onclick="downZip()">완료된 것 zip으로 저장</button>
   <button class="sub" onclick="stopQ()">대기열 비우기</button>
@@ -289,9 +290,9 @@ async function cancelJobs(ch){
   if(!ids.length) return;
   try{ await fetch(U("/queue"), {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({delete:ids})}); }catch(_){}
 }
-async function enqueue(pids){
-  saveState();
-  const ch = cur();
+async function enqueue(pids, chOverride){
+  if(!chOverride) saveState();
+  const ch = chOverride || cur();
   for(const pid of pids){
     const s = ch.st[pid];
     if(s.status === "queued" || s.status === "running") continue;
@@ -299,6 +300,15 @@ async function enqueue(pids){
     await submit(ch, pid);
   }
   watchLoop();
+}
+async function genEveryTab(){
+  saveState();
+  const tabs = S.chars.filter(c => (c.tags || "").trim()), skipped = S.chars.length - tabs.length;
+  if(!tabs.length){ $("msg").textContent = "태그가 있는 탭이 없어요"; return; }
+  const n = tabs.length * POSES.length;
+  if(!confirm(`모든 탭(${tabs.map(c => c.name).join(", ")}) 전체 생성: 최대 ${n}장을 서버 큐에 제출해요.` + (skipped ? NL + `캐릭터 태그가 빈 탭 ${skipped}개는 건너뛰어요.` : ""))) return;
+  $("msg").textContent = "제출 중…";
+  for(const c of tabs) await enqueue(POSES.map(p => p[0]), c);
 }
 const genAll = () => enqueue(POSES.map(p => p[0]));
 const genSel = () => { const ids = [...document.querySelectorAll(".sel:checked")].map(e => e.dataset.id); if(!ids.length){ $("msg").textContent = "선택된 포즈 없음"; return; } enqueue(ids); };
