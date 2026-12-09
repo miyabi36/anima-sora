@@ -701,15 +701,14 @@ monochrome, greyscale, sepia, comic, western comics, (anime screenshot:0.65), cg
         </details>
       </div>
 
-      <!-- 모델 빠른 선택: LoRA 칸 바로 위. 설정 탭의 UNet 선택과 같은 값을 씀 -->
-      <div class="card" id="modelQuickCard">
-        <label class="field" style="margin:0"><span>모델 (바꾸면 생성 파라미터가 기본값으로 돌아갑니다)</span>
+      <!-- 모델·비율 빠른 선택 (접이식): LoRA 칸 바로 위. 설정 탭의 UNet·크기와 같은 값을 씀 -->
+      <details class="card" id="genQuickCard">
+        <summary id="genQuickSum" style="cursor:pointer;font-size:13px;line-height:1.5">모델 · 비율</summary>
+        <label class="field" style="margin:10px 0 0"><span>모델 (바꾸면 생성 파라미터가 기본값으로 돌아갑니다)</span>
           <select id="selUnetQuick" onchange="quickUnetChange(this.value)"></select></label>
-      </div>
-
-      <!-- 비율 빠른 선택: 설정 탭 크기와 같은 값을 씀 -->
-      <div class="card" id="ratioQuickCard"><div class="ratio-pick"></div>
-        <div style="display:flex;justify-content:flex-end;margin-top:8px"><button class="mini-btn" onclick="resetGenParams()">생성 파라미터 기본값으로</button></div></div>
+        <div class="ratio-pick" style="margin-top:12px"></div>
+        <div style="display:flex;justify-content:flex-end;margin-top:8px"><button class="mini-btn" onclick="resetGenParams()">생성 파라미터 기본값으로</button></div>
+      </details>
 
       <!-- LoRA 빠른 선택: 프롬프트 칸과 블록(프리셋) 목록 사이. 설정 탭의 LoRA 목록과 같은 상태를 씀 -->
       <div class="card" id="loraQuickCard">
@@ -1989,6 +1988,7 @@ function syncUnetQuick() {
     q.innerHTML = ""; for (const o of src.options) { const n = document.createElement("option"); n.value = o.value; n.textContent = o.textContent; q.appendChild(n); }
   }
   q.value = src.value;
+  updateGenSum();
 }
 const UNET_LS = "anima_mui_last_unet_v1";
 // ---- 마지막으로 쓴 모델·생성 파라미터를 유저 프리셋에 저장/복원 ----
@@ -2742,6 +2742,12 @@ function renderRatioPickers() {
       return `<button type="button" class="${c.ratio === r ? "on" : ""}" onclick="ratioSet('${r}')"><i style="width:${bw}px;height:${bh}px"></i>${r}</button>`;
     }).join("")}</div>`;
   document.querySelectorAll(".ratio-pick").forEach(el => { el.innerHTML = html; });
+  updateGenSum();
+}
+function updateGenSum() {
+  const el = document.getElementById("genQuickSum"); if (!el) return;
+  const c = ratioCur(), m = (document.getElementById("selUnet")?.value || "-").replace(/\.safetensors$/, "");
+  el.innerHTML = `<b>${escapeHtml(m)}</b> · ${c.w}×${c.h}${c.ratio ? ` (${c.ratio})` : ""}<span style="color:var(--muted)"> · 눌러서 바꾸기</span>`;
 }
 function copyAssembledPrompt() {
   navigator.clipboard?.writeText(assemblePrompt().positive).then(() => toast("프롬프트 복사됨")).catch(() => toast("복사 실패"));
