@@ -5,14 +5,17 @@
 <style>
 :root{--bg:#14161b;--card:#1d2027;--bd:#2d3240;--tx:#e8eaf0;--mu:#8b93a6;--ac:#6ea8ff}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--tx);font:14px system-ui,"Malgun Gothic",sans-serif;-webkit-text-size-adjust:100%}
-header{background:var(--bg);border-bottom:1px solid var(--bd);padding:10px 12px calc(10px)}
+header{background:var(--bg);border-bottom:1px solid var(--bd);padding:10px 12px}
 .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px}
 input[type=text],input[type=number],select{background:var(--card);border:1px solid var(--bd);color:var(--tx);border-radius:8px;padding:9px 10px;font-size:16px;min-width:0}
-input.full{flex:1 1 100%}input.nm{width:130px}input.num{width:74px}select{flex:1 1 140px}
+input.full{flex:1 1 100%}input.nm{width:140px}input.num{width:74px}select{flex:1 1 140px}
 label{color:var(--mu);display:flex;gap:6px;align-items:center;font-size:13px}
 button{background:var(--ac);color:#08111f;border:0;border-radius:8px;padding:10px 14px;font-weight:700;font-size:14px;cursor:pointer}
 button.sub{background:var(--card);color:var(--tx);border:1px solid var(--bd)}
 details{margin-bottom:8px}summary{color:var(--mu);cursor:pointer;padding:4px 0}
+#tabs{display:flex;gap:6px;overflow-x:auto;padding:8px 12px 0;border-bottom:1px solid var(--bd);background:var(--bg);-webkit-overflow-scrolling:touch}
+#tabs button{flex:0 0 auto;background:var(--card);color:var(--mu);border:1px solid var(--bd);border-bottom:0;border-radius:8px 8px 0 0;padding:8px 14px;font-weight:600}
+#tabs button.on{background:var(--ac);color:#08111f;border-color:var(--ac)}
 #grid{display:grid;grid-template-columns:repeat(2,1fr);gap:10px;padding:12px}
 @media(min-width:700px){#grid{grid-template-columns:repeat(auto-fill,minmax(190px,1fr))}}
 .c{background:var(--card);border:1px solid var(--bd);border-radius:10px;padding:6px;display:flex;flex-direction:column;gap:6px}
@@ -25,16 +28,18 @@ details{margin-bottom:8px}summary{color:var(--mu);cursor:pointer;padding:4px 0}
 #big img{max-height:84vh;max-width:96vw}
 #msg{color:var(--mu);font-size:12px}
 .pp{font-size:11px;color:var(--mu)}.pp summary{cursor:pointer;padding:2px 0}
-.pt{white-space:pre-wrap;word-break:break-word;user-select:text;-webkit-user-select:text;color:var(--tx);background:#0e1014;border-radius:6px;padding:6px;margin-top:4px;max-height:220px;overflow:auto}
+.pt{white-space:pre-wrap;word-break:break-word;user-select:text;-webkit-user-select:text;color:var(--tx);background:#0e1014;border-radius:6px;padding:6px;margin-top:4px;max-height:220px;overflow:auto;font-size:12px}
 #bigp{max-width:96vw;max-height:30vh;overflow:auto;font-size:11px;color:#cfd3dd;white-space:pre-wrap;word-break:break-word;user-select:text;-webkit-user-select:text;padding:0 8px}
 </style></head><body>
+<div id="tabs"></div>
 <header>
  <div class="row">
-  <input class="nm" id="name" type="text" placeholder="캐릭터 이름">
+  <input class="nm" id="name" type="text" placeholder="캐릭터 id (영문 소문자, 폴더·파일명용)">
   <input class="full" id="tags" type="text" placeholder="캐릭터 태그 (예: w (arknights), arknights, white hair, short hair, horns, red eyes)" style="flex:1 1 220px">
+  <button class="sub" onclick="delChar()">이 탭 삭제</button>
  </div>
  <div class="row" style="display:block"><div class="st" style="margin-bottom:2px">모델에 전달되는 전체 프롬프트</div><div class="pt" id="fullp" style="max-height:160px"></div></div>
- <details><summary>모델 · 로라 · 옵션</summary>
+ <details><summary>모델 · 로라 · 옵션 (모든 탭 공통)</summary>
   <div class="row"><select id="unet"></select><select id="lora"></select></div>
   <div class="row"><input class="full" id="artist" type="text" placeholder="작가 태그"></div>
   <div class="row">
@@ -46,8 +51,9 @@ details{margin-bottom:8px}summary{color:var(--mu);cursor:pointer;padding:4px 0}
  <div class="row">
   <button onclick="genAll()">전체 생성</button>
   <button class="sub" onclick="genSel()">선택한 것만</button>
-  <button class="sub" onclick="downAll()">완료된 것 모두 저장</button>
+  <button class="sub" onclick="downZip()">완료된 것 zip으로 저장</button>
   <button class="sub" onclick="stopQ()">대기열 비우기</button>
+  <button class="sub" style="color:#ff9a9a" onclick="clearAll()">전체 지우기</button>
   <span id="msg"></span>
  </div>
 </header>
@@ -56,7 +62,8 @@ details{margin-bottom:8px}summary{color:var(--mu);cursor:pointer;padding:4px 0}
 <script>
 const BASE = location.pathname.replace(/\/pose\/?$/, "");
 const U = p => BASE + p;
-const LS = "anima_pose_sheet_v1";
+const LS1 = "anima_pose_sheet_v1", LS2 = "anima_pose_sheet_v2";
+const NL = String.fromCharCode(10);
 const STYLE = "anime style, clean line art, soft cel shading, detailed face, full body, standing, centered, single illustration, plain solid white background, simple background, no text, no watermark, full figure visible with margin, even soft lighting, character as a teacher";
 const NEG = "multiple views, split screen, comic, collage, duplicate, extra fingers, bad hands, cropped, blurry, text, watermark, background, multiple characters, different outfit, inconsistent face";
 const POSES = [
@@ -91,45 +98,91 @@ const POSES = [
 ["graduate","졸업","wearing a graduation cap, holding a rolled diploma, proud smile, slight bow of head"],
 ];
 const $ = id => document.getElementById(id);
-const st = {}; // id -> {status, url, seed, err}
-let Q = [], running = false, info = {};
+const newId = () => "c" + Math.random().toString(36).slice(2, 9);
+let info = {}, Q = [], running = false, shownPose = null, lastText = "";
+// S: {active, cfg:{unet,lora,artist,ls,q,up}, chars:[{id,name,tags,st:{poseId:{status,url,file,seed,prompt,neg,err}}}]}
+let S = loadState();
 
-function saveCfg(){
-  localStorage.setItem(LS, JSON.stringify({name:$("name").value,tags:$("tags").value,artist:$("artist").value,
-    unet:$("unet").value,lora:$("lora").value,ls:$("ls").value,q:$("q").value,up:$("up").checked}));
+function blankSt(){ const o = {}; POSES.forEach(p => o[p[0]] = {status:"idle"}); return o; }
+function loadState(){
+  try{
+    const v2 = JSON.parse(localStorage.getItem(LS2) || "null");
+    if(v2 && v2.chars && v2.chars.length){
+      v2.chars.forEach(c => { c.st = Object.assign(blankSt(), c.st || {}); for(const k in c.st){ if(["running","queued"].includes(c.st[k].status)) c.st[k].status = c.st[k].url ? "done" : "idle"; } });
+      if(!v2.chars.some(c => c.id === v2.active)) v2.active = v2.chars[0].id;
+      return v2;
+    }
+  }catch(_){}
+  let v1 = {}; try{ v1 = JSON.parse(localStorage.getItem(LS1) || "{}"); }catch(_){}
+  const id = newId();
+  return {active:id,
+    cfg:{unet:v1.unet, lora:v1.lora, artist:v1.artist ?? "(@mignon), (@sushispin)", ls:v1.ls ?? 1, q:v1.q ?? 90, up:!!v1.up},
+    chars:[{id, name:v1.name ?? "w", tags:v1.tags ?? "w (arknights), arknights, white hair, short hair, horns, red eyes", st:blankSt()}]};
 }
-function loadCfg(){ try{return JSON.parse(localStorage.getItem(LS)||"{}")}catch(_){return {}} }
+function persist(){ try{ localStorage.setItem(LS2, JSON.stringify(S)); }catch(_){} }
+function saveState(){
+  S.cfg = {unet:$("unet").value, lora:$("lora").value, artist:$("artist").value, ls:$("ls").value, q:$("q").value, up:$("up").checked};
+  const ch = cur(); if(ch){ ch.name = safeId($("name").value, ch.name); ch.tags = $("tags").value; }
+  persist();
+}
+const cur = () => S.chars.find(c => c.id === S.active);
+const byId = id => S.chars.find(c => c.id === id);
 
-async function jget(p){ const r = await fetch(U(p), {cache:"no-store"}); if(!r.ok) throw new Error(p+" "+r.status); return r.json(); }
+async function jget(p){ const r = await fetch(U(p), {cache:"no-store"}); if(!r.ok) throw new Error(p + " " + r.status); return r.json(); }
+function fill(sel, list, curv, prefer){
+  sel.innerHTML = list.map(n => `<option>${n}</option>`).join("");
+  sel.value = list.includes(curv) ? curv : (list.find(n => prefer.test(n)) || list[0]);
+}
+const pick = (list, re) => list.find(n => re.test(n)) || list[0];
 
 async function init(){
-  const c = loadCfg();
-  $("name").value = c.name ?? "w";
-  $("tags").value = c.tags ?? "w (arknights), arknights, white hair, short hair, horns, red eyes";
-  $("artist").value = c.artist ?? "(@mignon), (@sushispin)";
-  $("ls").value = c.ls ?? 1; $("q").value = c.q ?? 90; $("up").checked = !!c.up;
+  const c = S.cfg;
+  $("artist").value = c.artist; $("ls").value = c.ls; $("q").value = c.q; $("up").checked = !!c.up;
   try{
     info.unets = (await jget("/object_info/UNETLoader")).UNETLoader.input.required.unet_name[0];
     info.loras = (await jget("/object_info/LoraLoaderModelOnly")).LoraLoaderModelOnly.input.required.lora_name[0];
     info.clips = (await jget("/object_info/CLIPLoader")).CLIPLoader.input.required.clip_name[0];
     info.vaes = (await jget("/object_info/VAELoader")).VAELoader.input.required.vae_name[0];
-    const oi = await jget("/object_info/AnimaSaveImage").catch(()=>null); info.animaSave = !!(oi && oi.AnimaSaveImage);
-    info.rtx = !!(await jget("/object_info/RTXVideoSuperResolution").catch(()=>null))?.RTXVideoSuperResolution;
-  }catch(e){ $("msg").textContent = "서버 정보를 못 읽음: "+e.message; return; }
+    const oi = await jget("/object_info/AnimaSaveImage").catch(() => null); info.animaSave = !!(oi && oi.AnimaSaveImage);
+    info.rtx = !!(await jget("/object_info/RTXVideoSuperResolution").catch(() => null))?.RTXVideoSuperResolution;
+  }catch(e){ $("msg").textContent = "서버 정보를 못 읽음: " + e.message; return; }
   fill($("unet"), info.unets, c.unet, /turbo/i);
   fill($("lora"), info.loras, c.lora, /sparklin/i);
-  if(!info.rtx){ $("up").disabled = true; $("up").parentElement.style.opacity=.5; }
-  ["name","tags","artist","unet","lora","ls","q","up"].forEach(i => { $(i).addEventListener("change", saveCfg); $(i).addEventListener("input", () => showFull()); });
-  showFull();
+  if(!info.rtx){ $("up").disabled = true; $("up").parentElement.style.opacity = .5; }
+  ["name","tags","artist","unet","lora","ls","q","up"].forEach(i => {
+    $(i).addEventListener("change", () => { saveState(); if(i === "name") $("name").value = cur().name; renderTabs(); });
+    $(i).addEventListener("input", () => showFull());
+  });
+  renderAll();
 }
-function fill(sel, list, cur, prefer){
-  sel.innerHTML = list.map(n => `<option>${n}</option>`).join("");
-  sel.value = list.includes(cur) ? cur : (list.find(n => prefer.test(n)) || list[0]);
-}
-function pick(list, re){ return list.find(n => re.test(n)) || list[0]; }
 
-let lastText = "", shownPose = null;
-const NL = String.fromCharCode(10);
+// ---------- 탭 ----------
+function renderTabs(){
+  $("tabs").innerHTML = S.chars.map(c => `<button class="${c.id === S.active ? "on" : ""}" onclick="switchChar('${c.id}')">${esc(c.name || "이름 없음")}</button>`).join("")
+    + `<button onclick="addChar()">＋ 캐릭터</button>`;
+}
+function esc(s){ return String(s).replace(/[&<>"]/g, m => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[m])); }
+function switchChar(id){ saveState(); S.active = id; persist(); renderAll(); }
+function addChar(){
+  saveState();
+  const id = newId(); S.chars.push({id, name:"char" + S.chars.length, tags:"", st:blankSt()});
+  S.active = id; persist(); renderAll(); $("tags").focus();
+}
+function delChar(){
+  const ch = cur();
+  if(S.chars.length < 2){ $("msg").textContent = "마지막 탭은 지울 수 없어요"; return; }
+  if(!confirm(`"${ch.name}" 탭을 지울까요? (Ani에 저장된 사진 파일은 그대로 남아요)`)) return;
+  Q = Q.filter(j => j.cid !== ch.id);
+  S.chars = S.chars.filter(c => c.id !== ch.id); S.active = S.chars[0].id; persist(); renderAll();
+}
+function renderAll(){
+  const ch = cur();
+  $("name").value = ch.name; $("tags").value = ch.tags;
+  renderTabs(); buildGrid(); showFull();
+}
+
+// ---------- 프롬프트 ----------
+const safeId = (n, fb) => (String(n || "").toLowerCase().replace(/[^a-z0-9_-]/g, "") || fb || "char");
 function promptText(pose){
   return ["solo, 1girl", $("artist").value, $("tags").value, pose[2], STYLE].map(s => s.trim()).filter(Boolean).join(", ");
 }
@@ -138,18 +191,16 @@ function showFull(pose){
   const p = shownPose || POSES[0];
   $("fullp").textContent = "[" + p[0] + " 포즈 기준]" + NL + "Positive:" + NL + promptText(p) + NL + NL + "Negative:" + NL + NEG;
 }
-function buildWf(pose, seed){
+function buildWf(ch, pose, seed){
   const q = Math.max(1, Math.min(100, +$("q").value || 90));
-  const text = promptText(pose);
+  const text = ["solo, 1girl", $("artist").value, ch.tags, pose[2], STYLE].map(s => s.trim()).filter(Boolean).join(", ");
   lastText = text;
-  const idx = String(POSES.indexOf(pose)+1).padStart(2,"0");
-  const name = ($("name").value || "char").replace(/[^\w\-가-힣 ]/g, "").trim() || "char";
-  const prefix = `pose/${name}/${idx}_${pose[0]}`;
+  const prefix = `chars/${safeId(ch.name)}/${pose[0]}`;
   const wf = {
     "1": {class_type:"UNETLoader", inputs:{unet_name:$("unet").value, weight_dtype:"default"}},
-    "2": {class_type:"CLIPLoader", inputs:{clip_name:pick(info.clips,/qwen_3/), type:"stable_diffusion", device:"default"}},
-    "3": {class_type:"VAELoader", inputs:{vae_name:pick(info.vaes,/qwen_image/)}},
-    "40": {class_type:"LoraLoaderModelOnly", inputs:{model:["1",0], lora_name:$("lora").value, strength_model:+$("ls").value||1}},
+    "2": {class_type:"CLIPLoader", inputs:{clip_name:pick(info.clips, /qwen_3/), type:"stable_diffusion", device:"default"}},
+    "3": {class_type:"VAELoader", inputs:{vae_name:pick(info.vaes, /qwen_image/)}},
+    "40": {class_type:"LoraLoaderModelOnly", inputs:{model:["1",0], lora_name:$("lora").value, strength_model:+$("ls").value || 1}},
     "10": {class_type:"CLIPTextEncode", inputs:{clip:["2",0], text}},
     "11": {class_type:"CLIPTextEncode", inputs:{clip:["2",0], text:NEG}},
     "12": {class_type:"EmptyLatentImage", inputs:{width:768, height:1344, batch_size:1}},
@@ -157,38 +208,42 @@ function buildWf(pose, seed){
     "14": {class_type:"VAEDecode", inputs:{samples:["29",0], vae:["3",0]}},
   };
   let ref = ["14",0];
-  if ($("up").checked && info.rtx){
+  if($("up").checked && info.rtx){
     wf["16"] = {class_type:"RTXVideoSuperResolution", inputs:{images:ref, resize_type:"scale by multiplier", "resize_type.scale":2, scale:2, quality:"ULTRA", strength:1, image_encoding:"8-bit RGB"}};
     ref = ["16",0];
   }
   wf["30"] = info.animaSave
     ? {class_type:"AnimaSaveImage", inputs:{images:ref, filename_prefix:prefix, format:"webp", quality:q, positive:text, negative:NEG,
-        settings:`Steps: 8, Sampler: euler, Schedule type: simple, CFG scale: 1, Seed: ${seed}, Size: ${$("up").checked?"1536x2688":"768x1344"}, Model: ${$("unet").value}, LoRA: ${$("lora").value}`,
-        add_counter:true, drive_stamp:false}}
+        settings:`Steps: 8, Sampler: euler, Schedule type: simple, CFG scale: 1, Seed: ${seed}, Size: ${$("up").checked ? "1536x2688" : "768x1344"}, Model: ${$("unet").value}, LoRA: ${$("lora").value}`,
+        add_counter:false, overwrite:true, keep_local:true, drive_stamp:false}}
     : {class_type:"SaveImage", inputs:{images:ref, filename_prefix:prefix}};
   return wf;
 }
 
-async function runOne(pose){
-  const id = pose[0], s = st[id];
-  s.status = "running"; s.err = ""; paint(id);
-  const seed = Math.floor(Math.random()*1e14);
-  const wf = buildWf(pose, seed);
-  s.prompt = lastText; s.neg = NEG; showFull(pose); paint(id);
+// ---------- 생성 큐 ----------
+async function runOne(job){
+  const ch = byId(job.cid); if(!ch) return;
+  const pose = POSES.find(p => p[0] === job.pid), s = ch.st[job.pid];
+  s.status = "running"; s.err = ""; paint(ch.id, job.pid);
+  const seed = Math.floor(Math.random() * 1e14);
+  const wf = buildWf(ch, pose, seed);
+  s.prompt = lastText; s.neg = NEG;
+  if(ch.id === S.active) showFull(pose);
+  paint(ch.id, job.pid);
   const r = await fetch(U("/prompt"), {method:"POST", headers:{"Content-Type":"application/json"},
-    body: JSON.stringify({prompt: wf, client_id: "pose-"+Math.random().toString(36).slice(2)})});
+    body: JSON.stringify({prompt: wf, client_id: "pose-" + Math.random().toString(36).slice(2)})});
   const d = await r.json();
-  if(!r.ok || d.error) throw new Error(d.error?.message || JSON.stringify(d.node_errors||d).slice(0,200));
-  for(let i=0;i<400;i++){
+  if(!r.ok || d.error) throw new Error(d.error?.message || JSON.stringify(d.node_errors || d).slice(0, 200));
+  for(let i = 0; i < 400; i++){
     await new Promise(res => setTimeout(res, 1500));
-    const h = await jget("/history/"+d.prompt_id);
+    const h = await jget("/history/" + d.prompt_id);
     const e = h[d.prompt_id];
     if(!e) continue;
     if(e.status?.status_str === "error") throw new Error("ComfyUI 오류");
     const im = e.outputs?.["30"]?.images?.[0];
     if(im){
-      s.url = U(`/view?filename=${encodeURIComponent(im.filename)}&subfolder=${encodeURIComponent(im.subfolder||"")}&type=${encodeURIComponent(im.type||"output")}`);
-      s.file = im.filename; s.seed = seed; s.status = "done"; paint(id); return;
+      s.url = U(`/mobile_api/pose/img?p=${encodeURIComponent((im.subfolder ? im.subfolder + "/" : "") + im.filename)}&t=${Date.now()}`);
+      s.file = im.filename; s.seed = seed; s.status = "done"; saveState(); paint(ch.id, job.pid); return;
     }
   }
   throw new Error("시간 초과");
@@ -196,46 +251,112 @@ async function runOne(pose){
 async function pump(){
   if(running) return; running = true;
   while(Q.length){
-    const pose = Q.shift(); $("msg").textContent = Q.length ? `대기열 ${Q.length}장` : "";
-    try{ await runOne(pose); }catch(e){ st[pose[0]].status = "error"; st[pose[0]].err = e.message; paint(pose[0]); }
+    const job = Q.shift(); $("msg").textContent = Q.length ? `대기열 ${Q.length}장` : "";
+    try{ await runOne(job); }
+    catch(e){ const ch = byId(job.cid); if(ch){ ch.st[job.pid].status = "error"; ch.st[job.pid].err = e.message; paint(ch.id, job.pid); } }
   }
-  running = false; $("msg").textContent = "";
+  running = false; $("msg").textContent = ""; saveState();
 }
-function enqueue(ids){
-  saveCfg();
-  for(const id of ids){
-    const pose = POSES.find(p => p[0]===id);
-    if(!pose || ["queued","running"].includes(st[id].status)) continue;
-    st[id].status = "queued"; paint(id); Q.push(pose);
+function enqueue(pids){
+  saveState();
+  const ch = cur();
+  for(const pid of pids){
+    if(["queued","running"].includes(ch.st[pid].status)) continue;
+    ch.st[pid].status = "queued"; paint(ch.id, pid); Q.push({cid:ch.id, pid});
   }
   pump();
 }
 const genAll = () => enqueue(POSES.map(p => p[0]));
-const genSel = () => { const ids=[...document.querySelectorAll(".sel:checked")].map(e=>e.dataset.id); if(!ids.length){$("msg").textContent="선택된 포즈 없음";return} enqueue(ids); };
-const regen = id => enqueue([id]);
-function stopQ(){ for(const p of Q) { st[p[0]].status = st[p[0]].url ? "done" : "idle"; paint(p[0]); } Q = []; $("msg").textContent = "대기열 비움 (진행 중인 1장은 끝까지)"; }
-function paint(id){
-  const s = st[id], im = $("im_"+id), t = $("st_"+id);
-  if(s.status==="done" && im.dataset.u !== s.url){ im.dataset.u = s.url; im.innerHTML = `<img loading="lazy" src="${s.url}">`; }
-  const pp = $("pp_"+id); if(pp && s.prompt) pp.textContent = "Positive:\n"+s.prompt+"\n\nNegative:\n"+s.neg+"\n\nseed: "+(s.seed ?? "-");
-  t.className = "st " + (s.status==="error" ? "err" : s.status==="running" ? "run" : "");
-  t.textContent = s.status==="running" ? "생성 중…" : s.status==="queued" ? "대기열" : s.status==="error" ? s.err : s.status==="done" ? "seed "+s.seed : POSES.find(p=>p[0]===id)[1];
+const genSel = () => { const ids = [...document.querySelectorAll(".sel:checked")].map(e => e.dataset.id); if(!ids.length){ $("msg").textContent = "선택된 포즈 없음"; return; } enqueue(ids); };
+const regen = pid => enqueue([pid]);
+function stopQ(){
+  for(const j of Q){ const ch = byId(j.cid); if(ch){ const s = ch.st[j.pid]; s.status = s.url ? "done" : "idle"; paint(ch.id, j.pid); } }
+  Q = []; $("msg").textContent = "대기열 비움 (진행 중인 1장은 끝까지)";
 }
-function zoom(id){ const s = st[id]; if(!s.url) return; $("bigimg").src = s.url; $("biga").href = s.url; $("biga").download = s.file || (id+".webp"); $("bigp").textContent = s.prompt ? "Positive:\n"+s.prompt+"\n\nNegative:\n"+s.neg+"\n\nseed: "+s.seed : ""; $("big").style.display = "flex"; }
-async function downAll(){
-  const names = POSES.map(p => p[0]).filter(id => st[id].url);
-  if(!names.length){ $("msg").textContent = "완료된 사진 없음"; return; }
-  for(const id of names){
-    const idx = String(POSES.findIndex(p => p[0]===id)+1).padStart(2,"0");
-    const b = await (await fetch(st[id].url)).blob();
-    const a = document.createElement("a"); a.href = URL.createObjectURL(b); a.download = `${idx}_${id}.webp`;
-    document.body.appendChild(a); a.click(); a.remove(); await new Promise(r => setTimeout(r, 400));
-  }
-}
-$("grid").innerHTML = POSES.map((p,i) => { st[p[0]] = {status:"idle"}; return `<div class="c">
+
+// ---------- 화면 ----------
+function buildGrid(){
+  const ch = cur();
+  $("grid").innerHTML = POSES.map((p, i) => `<div class="c">
   <div class="im" id="im_${p[0]}" onclick="zoom('${p[0]}')">대기</div>
-  <div class="t"><b>${String(i+1).padStart(2,"0")} ${p[0]}</b><label><input type="checkbox" class="sel" data-id="${p[0]}">선택</label></div>
+  <div class="t"><b>${String(i + 1).padStart(2, "0")} ${p[0]}</b><label><input type="checkbox" class="sel" data-id="${p[0]}">선택</label></div>
   <div class="t"><span class="st" id="st_${p[0]}">${p[1]}</span><button onclick="regen('${p[0]}')">다시 생성</button></div>
-  <details class="pp"><summary>최종 프롬프트</summary><div class="pt" id="pp_${p[0]}">아직 생성 전</div></details></div>`; }).join("");
+  <details class="pp"><summary>최종 프롬프트</summary><div class="pt" id="pp_${p[0]}">아직 생성 전</div></details></div>`).join("");
+  POSES.forEach(p => paint(ch.id, p[0]));
+}
+function paint(cid, pid){
+  if(cid !== S.active) return;
+  const s = byId(cid).st[pid], im = $("im_" + pid), t = $("st_" + pid);
+  if(!im) return;
+  if(s.status === "done" && im.dataset.u !== s.url){ im.dataset.u = s.url; im.innerHTML = `<img loading="lazy" src="${s.url}" onerror="this.parentNode.textContent='파일 없음 (Ani에서 지워짐)'">`; }
+  const pp = $("pp_" + pid); if(pp && s.prompt) pp.textContent = "Positive:" + NL + s.prompt + NL + NL + "Negative:" + NL + s.neg + NL + NL + "seed: " + (s.seed ?? "-");
+  t.className = "st " + (s.status === "error" ? "err" : s.status === "running" ? "run" : "");
+  t.textContent = s.status === "running" ? "생성 중…" : s.status === "queued" ? "대기열" : s.status === "error" ? s.err : s.status === "done" ? "seed " + s.seed : POSES.find(p => p[0] === pid)[1];
+}
+function zoom(pid){
+  const s = cur().st[pid]; if(!s.url) return;
+  $("bigimg").src = s.url; $("biga").href = s.url; $("biga").download = s.file || (pid + ".webp");
+  $("bigp").textContent = s.prompt ? "Positive:" + NL + s.prompt + NL + NL + "Negative:" + NL + s.neg + NL + NL + "seed: " + s.seed : "";
+  $("big").style.display = "flex";
+}
+
+async function clearAll(){
+  const ch = cur(), id = safeId(ch.name);
+  if(!confirm(`"${ch.name}" 탭의 사진을 모두 지울까요?${NL}Ani의 pose_sheets/chars/${id}/ 폴더 사진도 바로 삭제돼요. 되돌릴 수 없어요.`)) return;
+  Q = Q.filter(j => j.cid !== ch.id);
+  let n = 0;
+  try{
+    const r = await fetch(U("/mobile_api/pose/clear"), {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({id})});
+    const d = await r.json(); if(!r.ok) throw new Error(d.error || r.status); n = d.deleted;
+  }catch(e){ $("msg").textContent = "Ani 삭제 실패: " + e.message; return; }
+  ch.st = blankSt(); persist(); buildGrid();
+  $("msg").textContent = `지움 (Ani 파일 ${n}개 삭제)`;
+}
+
+// ---------- zip (무압축, 라이브러리 없음) ----------
+const CRC = (() => { const t = new Uint32Array(256); for(let n = 0; n < 256; n++){ let c = n; for(let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+function crc32(u8){ let c = 0xFFFFFFFF; for(let i = 0; i < u8.length; i++) c = CRC[(c ^ u8[i]) & 255] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; }
+function makeZip(files){
+  const enc = new TextEncoder(), parts = [], cen = []; let off = 0;
+  const d = new Date();
+  const dt = (d.getHours() << 11) | (d.getMinutes() << 5) | (d.getSeconds() >> 1);
+  const dd = ((d.getFullYear() - 1980) << 9) | ((d.getMonth() + 1) << 5) | d.getDate();
+  for(const f of files){
+    const nm = enc.encode(f.name), crc = crc32(f.data), sz = f.data.length;
+    const lh = new DataView(new ArrayBuffer(30));
+    lh.setUint32(0, 0x04034b50, true); lh.setUint16(4, 20, true); lh.setUint16(6, 0x0800, true); lh.setUint16(8, 0, true);
+    lh.setUint16(10, dt, true); lh.setUint16(12, dd, true); lh.setUint32(14, crc, true); lh.setUint32(18, sz, true); lh.setUint32(22, sz, true);
+    lh.setUint16(26, nm.length, true); lh.setUint16(28, 0, true);
+    parts.push(new Uint8Array(lh.buffer), nm, f.data);
+    const ch = new DataView(new ArrayBuffer(46));
+    ch.setUint32(0, 0x02014b50, true); ch.setUint16(4, 20, true); ch.setUint16(6, 20, true); ch.setUint16(8, 0x0800, true); ch.setUint16(10, 0, true);
+    ch.setUint16(12, dt, true); ch.setUint16(14, dd, true); ch.setUint32(16, crc, true); ch.setUint32(20, sz, true); ch.setUint32(24, sz, true);
+    ch.setUint16(28, nm.length, true); ch.setUint32(42, off, true);
+    cen.push(new Uint8Array(ch.buffer), nm);
+    off += 30 + nm.length + sz;
+  }
+  let cl = 0; for(const c of cen) cl += c.length;
+  const e = new DataView(new ArrayBuffer(22));
+  e.setUint32(0, 0x06054b50, true); e.setUint16(8, files.length, true); e.setUint16(10, files.length, true); e.setUint32(12, cl, true); e.setUint32(16, off, true);
+  return new Blob([...parts, ...cen, new Uint8Array(e.buffer)], {type:"application/zip"});
+}
+async function downZip(){
+  const ch = cur(), nm = safeId(ch.name);
+  const ids = POSES.map(p => p[0]).filter(id => ch.st[id].url);
+  if(!ids.length){ $("msg").textContent = "완료된 사진 없음"; return; }
+  const files = []; let miss = 0;
+  for(let i = 0; i < ids.length; i++){
+    $("msg").textContent = `zip 만드는 중 ${i + 1}/${ids.length}`;
+    const id = ids[i];
+    try{
+      const r = await fetch(ch.st[id].url); if(!r.ok) throw new Error(r.status);
+      files.push({name:`chars/${nm}/${id}.webp`, data:new Uint8Array(await r.arrayBuffer())});
+    }catch(_){ miss++; }
+  }
+  if(!files.length){ $("msg").textContent = "파일을 못 가져옴 (Ani에서 지워졌을 수 있어요)"; return; }
+  const a = document.createElement("a"); a.href = URL.createObjectURL(makeZip(files)); a.download = nm + ".zip";
+  document.body.appendChild(a); a.click(); a.remove();
+  $("msg").textContent = `${nm}.zip 저장 (${files.length}장${miss ? ", 못 가져온 " + miss + "장 제외" : ""})`;
+}
 init();
 </script></body></html>

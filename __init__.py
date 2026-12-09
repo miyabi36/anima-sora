@@ -70,6 +70,13 @@ def _cloud_save_on() -> bool:
         return True
 
 
+def _pose_dir() -> Path:
+    """포즈 시트 전용 저장 폴더. output 밖이라 cloud_watcher(업로드·즉시 삭제) 대상이 아니다."""
+    d = Path(folder_paths.get_output_directory()).resolve().parent / "pose_sheets"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
 class AnimaSaveImage:
     """다이나믹 프롬프트가 풀린 최종 긍정 프롬프트만 메타데이터로 저장하는 저장 노드.
     워크플로·{a|b}·__와일드카드__ 원문은 저장하지 않으며 --disable-metadata 와 무관하게 동작한다."""
@@ -89,6 +96,8 @@ class AnimaSaveImage:
                 "settings": ("STRING", {"multiline": False, "default": ""}),
                 "add_counter": ("BOOLEAN", {"default": True}),
                 "drive_stamp": ("BOOLEAN", {"default": True}),
+                "overwrite": ("BOOLEAN", {"default": False}),
+                "keep_local": ("BOOLEAN", {"default": False}),
             },
         }
 
@@ -97,7 +106,7 @@ class AnimaSaveImage:
     OUTPUT_NODE = True
     CATEGORY = "image/AnimaMobileUI"
 
-    def save(self, images, filename_prefix="anima_random", format="webp", quality=90, positive="", negative="", settings="", add_counter=True, drive_stamp=True):
+    def save(self, images, filename_prefix="anima_random", format="webp", quality=90, positive="", negative="", settings="", add_counter=True, drive_stamp=True, overwrite=False, keep_local=False):
         import numpy as np
         from PIL import Image
         from PIL.PngImagePlugin import PngInfo
@@ -111,7 +120,8 @@ class AnimaSaveImage:
         if st:
             # A1111 형식의 마지막 줄: Steps / Sampler / CFG / Seed / Size / Model / LoRA ...
             params = f"{params}\n{st}" if params else st
-        out_dir = folder_paths.get_output_directory()
+        # keep_local: output 폴더 밖(ComfyUI/pose_sheets)에 저장 -> cloud_watcher 가 올리거나 지우지 않는다 (포즈 시트용)
+        out_dir = str(_pose_dir()) if keep_local else folder_paths.get_output_directory()
         h, w = images[0].shape[0], images[0].shape[1]
         full_folder, filename, counter, subfolder, _ = folder_paths.get_save_image_path(filename_prefix, out_dir, w, h)
         ext = "png" if format == "png" else "webp"
@@ -122,11 +132,11 @@ class AnimaSaveImage:
             if add_counter:
                 fname = f"{filename}_{counter:05}_.{ext}"
             else:
-                fname, k = f"{filename}.{ext}", 2          # 번호 없이: 같은 이름이 있으면 -2, -3 …
-                while os.path.exists(os.path.join(full_folder, fname)):
+                fname, k = f"{filename}.{ext}", 2          # 번호 없이: 같은 이름이 있으면 -2, -3 … (overwrite 면 그대로 덮어씀)
+                while not overwrite and os.path.exists(os.path.join(full_folder, fname)):
                     fname = f"{filename}-{k}.{ext}"; k += 1
             path = os.path.join(full_folder, fname)
-            if not _cloud_save_on():
+            if not keep_local and not _cloud_save_on():
                 # 클라우드 저장 꺼짐: 업로드 감시자가 이 사진을 올리지 않고 건너뛰게 표식 (사이트 캐시에만 남음)
                 try:
                     _skip = Path("/dev/shm/.anima_skipupload") if Path("/dev/shm").is_dir() else Path(tempfile.gettempdir()) / ".anima_skipupload"
@@ -135,7 +145,7 @@ class AnimaSaveImage:
                     (_skip / Path(fname).with_suffix(".webp").name).touch()
                 except Exception:
                     pass
-            if not drive_stamp:
+            if not keep_local and not drive_stamp:
                 # 업로드 감시자에게 "드라이브 이름에 시각을 붙이지 말 것"을 알리는 표식
                 try:
                     NOSTAMP_DIR.mkdir(parents=True, exist_ok=True)
@@ -154,8 +164,10 @@ class AnimaSaveImage:
                     exif.get_ifd(0x8769)[0x9286] = b"UNICODE\x00" + params.encode("utf-16-be")
                     kw["exif"] = exif.tobytes()
                 pil.save(path, **kw)
-            entry = {"filename": fname, "subfolder": subfolder, "type": "output"}
+            entry = {"filename": fname, "subfolder": subfolder, "type": "pose" if keep_local else "output"}
             try:
+                if keep_local:
+                    raise RuntimeError("no ui cache for pose sheets")
                 UI_CACHE_DIR.mkdir(parents=True, exist_ok=True)
                 _prune_ui_cache()
                 cache_name = f"{int(_time.time() * 1000)}_{fname}"
@@ -885,6 +897,50 @@ async def serve_pose_sheet(request: web.Request) -> web.StreamResponse:
     if not f.exists():
         return web.Response(text="pose.html not found", status=404)
     return web.FileResponse(f, headers={"Cache-Control": "no-cache"})
+
+
+_POSE_IMG_RE = re.compile(r"^chars/[a-z0-9_-]+/[a-z0-9_-]+\.(webp|png)$")
+
+
+@routes.get("/mobile_api/pose/img")
+async def pose_img(request: web.Request) -> web.StreamResponse:
+    """포즈 시트 사진 보기: ComfyUI/pose_sheets/chars/<id>/<역할>.webp (경로 형식이 맞는 것만)."""
+    rel = request.query.get("p", "")
+    if not _POSE_IMG_RE.match(rel):
+        return web.Response(status=400, text="bad path")
+    f = (_pose_dir() / rel).resolve()
+    if _pose_dir().resolve() not in f.parents or not f.is_file():
+        return web.Response(status=404, text="not found")
+    return web.FileResponse(f, headers={"Cache-Control": "no-store"})
+
+
+@routes.post("/mobile_api/pose/clear")
+async def pose_clear(request: web.Request) -> web.Response:
+    """포즈 시트 '전체 지우기': output/chars/<id>/ 안의 사진(.webp/.png)만 지운다."""
+    try:
+        data = await request.json()
+    except Exception:
+        data = {}
+    cid = re.sub(r"[^a-z0-9_-]", "", str(data.get("id", "")).lower())
+    if not cid:
+        return web.json_response({"error": "bad id"}, status=400)
+    base = (_pose_dir() / "chars").resolve()
+    d = (base / cid).resolve()
+    if d.parent != base or not d.is_dir():
+        return web.json_response({"ok": True, "deleted": 0})
+    n = 0
+    for f in d.iterdir():
+        if f.is_file() and f.suffix.lower() in (".webp", ".png"):
+            try:
+                f.unlink()
+                n += 1
+            except Exception:
+                pass
+    try:
+        d.rmdir()
+    except Exception:
+        pass
+    return web.json_response({"ok": True, "deleted": n})
 
 
 @routes.get("/ipad")
