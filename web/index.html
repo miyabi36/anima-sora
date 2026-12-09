@@ -2733,7 +2733,7 @@ async function downloadLora() {
       const added = [];
       for (const f of j.new || []) {
         const name = state.models.loras.find(l => l.replace(/\\/g, "/") === f) || f;
-        if (!state.loras.some(x => x.name === name)) { state.loras.push({ name, strength: 0.8 }); added.push(name); }
+        if (!state.loras.some(x => x.name === name)) { state.loras.push({ name, strength: 1 }); added.push(name); }
         if (!state.models.loras.includes(name)) state.models.loras.push(name);
       }
       renderLoras();
@@ -2795,7 +2795,7 @@ function syncLoraStrength(idx, src) {
 }
 function addLoraSlot() {
   if (!state.models.loras.length) { toast("설치된 LoRA가 없습니다."); return; }
-  state.loras.push({ name: state.models.loras[0], strength: 0.8 }); renderLoras();
+  state.loras.push({ name: state.models.loras[0], strength: 1 }); renderLoras();
 }
 function setSize(w, h, quiet) {
   document.getElementById("inpWidth").value = w; document.getElementById("inpHeight").value = h;
