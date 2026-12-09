@@ -708,7 +708,8 @@ monochrome, greyscale, sepia, comic, western comics, (anime screenshot:0.65), cg
       </div>
 
       <!-- 비율 빠른 선택: 설정 탭 크기와 같은 값을 씀 -->
-      <div class="card" id="ratioQuickCard"><div class="ratio-pick"></div></div>
+      <div class="card" id="ratioQuickCard"><div class="ratio-pick"></div>
+        <div style="display:flex;justify-content:flex-end;margin-top:8px"><button class="mini-btn" onclick="resetGenParams()">생성 파라미터 기본값으로</button></div></div>
 
       <!-- LoRA 빠른 선택: 프롬프트 칸과 블록(프리셋) 목록 사이. 설정 탭의 LoRA 목록과 같은 상태를 씀 -->
       <div class="card" id="loraQuickCard">
@@ -959,7 +960,7 @@ monochrome, greyscale, sepia, comic, western comics, (anime screenshot:0.65), cg
       </div>
 
       <div class="card">
-        <div class="card-title">생성 파라미터 (Random workflow 기본값)</div>
+        <div class="card-title" style="display:flex;justify-content:space-between;align-items:center;gap:8px">생성 파라미터 (Random workflow 기본값)<button class="mini-btn" onclick="resetGenParams()">기본값으로</button></div>
         <div class="ratio-pick" style="margin-bottom:8px"></div>
         <div class="row-2">
           <label class="field"><span>Width</span><input type="number" id="inpWidth" value="768" step="64" onchange="assemblePrompt()" /></label>
@@ -1990,6 +1991,38 @@ function syncUnetQuick() {
   q.value = src.value;
 }
 const UNET_LS = "anima_mui_last_unet_v1";
+// ---- 마지막으로 쓴 모델·생성 파라미터를 유저 프리셋에 저장/복원 ----
+let lastGenTimer = null;
+function saveLastGen() {
+  clearTimeout(lastGenTimer);
+  lastGenTimer = setTimeout(() => {
+    const v = id => document.getElementById(id)?.value;
+    state.presets.last_gen = {
+      unet: v("selUnet"), steps: Number(v("inpSteps")), cfg: Number(v("inpCfg")), seed: Number(v("inpSeed")),
+      width: Number(v("inpWidth")), height: Number(v("inpHeight")), sampler: v("selSampler"), scheduler: v("selScheduler"),
+    };
+    try { localStorage.setItem(UNET_LS, v("selUnet")); } catch (_) {}
+    persistPresets();
+  }, 700);
+}
+function applyLastGen(g) {
+  if (!g || g.unet !== document.getElementById("selUnet").value) return;   // 모델이 바뀌었으면(삭제 등) 기본값 그대로
+  const set = (id, val) => { const el = document.getElementById(id); if (el && val != null && val !== "" && !Number.isNaN(val)) el.value = val; };
+  const pick = (id, val) => { const el = document.getElementById(id); if (el && [...el.options].some(o => o.value === val)) el.value = val; };
+  set("inpSteps", g.steps); set("inpCfg", g.cfg); set("inpSeed", g.seed); set("inpWidth", g.width); set("inpHeight", g.height);
+  pick("selSampler", g.sampler); pick("selScheduler", g.scheduler);
+  renderRatioPickers(); syncEmptyFrame(); assemblePrompt();
+}
+// 지금 모델의 기본값으로 되돌리기 (모델은 그대로)
+function resetGenParams() {
+  onUnetChange(true);
+  const d = modelDefaults();
+  toast(`기본값(${d.steps} steps · CFG ${d.cfg} · ${d.sampler} · ${d.scheduler} · ${d.w}×${d.h} · 시드 랜덤)으로 돌렸습니다`);
+  saveLastGen();
+}
+document.addEventListener("change", (e) => {
+  if (e.target && ["selUnet", "selUnetQuick", "inpWidth", "inpHeight", "inpSteps", "inpCfg", "inpSeed", "selSampler", "selScheduler"].includes(e.target.id)) saveLastGen();
+});
 function quickUnetChange(v) { document.getElementById("selUnet").value = v; onUnetChange(); }
 // 모델을 바꿀 때마다 직전 값이 아니라 그 모델의 기본값으로 되돌린다 (Turbo: 8·1·euler·simple / 그 외: 28·5·er_sde·simple)
 function onUnetChange(silent) {
@@ -2001,7 +2034,7 @@ function onUnetChange(silent) {
   pick("selSampler", d.sampler); pick("selScheduler", d.scheduler);
   state.preTurbo = null; state.turboApplied = false; state.turboWarned = "";
   syncUnetQuick(); renderRatioPickers(); syncEmptyFrame();
-  if (!silent) { try { localStorage.setItem(UNET_LS, get("selUnet").value); } catch (_) {} }
+  if (!silent) saveLastGen();
   if (!silent) toast(`${isTurbo() ? "Turbo" : "일반"} 모델 기본값(${d.steps} steps · CFG ${d.cfg} · ${d.sampler} · ${d.scheduler} · ${d.w}×${d.h})으로 맞췄습니다`);
   assemblePrompt();
 }
@@ -2680,7 +2713,7 @@ function addLoraSlot() {
 }
 function setSize(w, h, quiet) {
   document.getElementById("inpWidth").value = w; document.getElementById("inpHeight").value = h;
-  renderRatioPickers(); syncEmptyFrame(); assemblePrompt(); if (!quiet) toast(`${w}×${h} 설정됨`);
+  renderRatioPickers(); syncEmptyFrame(); assemblePrompt(); saveLastGen(); if (!quiet) toast(`${w}×${h} 설정됨`);
 }
 // ---- 비율 선택 (세로형 크기 기준, 가로형은 가로·세로를 맞바꿈. 모두 약 100만 화소) ----
 const RATIOS = [["3:5", 768, 1280], ["1:1", 1024, 1024], ["9:16", 768, 1344], ["3:4", 864, 1152], ["2:3", 832, 1248], ["7:9", 896, 1152], ["1:3", 576, 1728]];
@@ -4479,8 +4512,10 @@ async function bootstrap() {
     else if (localSaved) state.presets = JSON.parse(localSaved);
 
     fillSelect("selUnet", data.models.unets, ["anima-aesthetic-v1.1", "anima-base", "anima"]);
-    try {   // 지난번에 쓰던 모델이 아직 설치돼 있으면 기본 모델 대신 그걸 불러온다
-      const last = localStorage.getItem(UNET_LS);
+    // 지난번에 쓰던 모델·파라미터는 유저 프리셋(user_presets.json)에 저장돼 있다. 모델이 아직 설치돼 있으면 그걸 불러온다
+    const lastGen = state.presets.last_gen || null;
+    try {
+      const last = (lastGen && lastGen.unet) || localStorage.getItem(UNET_LS);
       if (last && [...document.getElementById("selUnet").options].some(o => o.value === last)) document.getElementById("selUnet").value = last;
     } catch (_) {}
     fillSelect("selClip", data.models.clips, ["qwen_3_06b", "qwen"]);
@@ -4488,6 +4523,7 @@ async function bootstrap() {
     fillSelect("selSampler", data.samplers, ["er_sde"]);
     fillSelect("selScheduler", data.schedulers, ["simple"]);
     onUnetChange(true);
+    applyLastGen(lastGen);
 
     document.getElementById("optDpRandom").checked = !!data.capabilities.dp_random;
     document.getElementById("optDpRandom").disabled = !data.capabilities.dp_random;
