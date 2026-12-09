@@ -1981,6 +1981,7 @@ function syncUnetQuick() {
   }
   q.value = src.value;
 }
+const UNET_LS = "anima_mui_last_unet_v1";
 function quickUnetChange(v) { document.getElementById("selUnet").value = v; onUnetChange(); }
 // 모델을 바꿀 때마다 직전 값이 아니라 그 모델의 기본값으로 되돌린다 (Turbo: 8·1·euler·simple / 그 외: 28·5·er_sde·simple)
 function onUnetChange(silent) {
@@ -1992,6 +1993,7 @@ function onUnetChange(silent) {
   pick("selSampler", d.sampler); pick("selScheduler", d.scheduler);
   state.preTurbo = null; state.turboApplied = false; state.turboWarned = "";
   syncUnetQuick();
+  if (!silent) { try { localStorage.setItem(UNET_LS, get("selUnet").value); } catch (_) {} }
   if (!silent) toast(`${isTurbo() ? "Turbo" : "일반"} 모델 기본값(${d.steps} steps · CFG ${d.cfg} · ${d.sampler} · ${d.scheduler} · ${d.w}×${d.h})으로 맞췄습니다`);
   assemblePrompt();
 }
@@ -4440,6 +4442,10 @@ async function bootstrap() {
     else if (localSaved) state.presets = JSON.parse(localSaved);
 
     fillSelect("selUnet", data.models.unets, ["anima-aesthetic-v1.1", "anima-base", "anima"]);
+    try {   // 지난번에 쓰던 모델이 아직 설치돼 있으면 기본 모델 대신 그걸 불러온다
+      const last = localStorage.getItem(UNET_LS);
+      if (last && [...document.getElementById("selUnet").options].some(o => o.value === last)) document.getElementById("selUnet").value = last;
+    } catch (_) {}
     fillSelect("selClip", data.models.clips, ["qwen_3_06b", "qwen"]);
     fillSelect("selVae", data.models.vaes, ["qwen_image_vae", "qwen"]);
     fillSelect("selSampler", data.samplers, ["er_sde"]);
