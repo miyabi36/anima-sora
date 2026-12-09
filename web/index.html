@@ -269,6 +269,16 @@
     }
     .seg-b.active { background: var(--surface); color: var(--text); box-shadow: 0 1px 2px rgba(0,0,0,0.18); }
 
+    /* 비율 선택 */
+    .rp-title { font-size: 13px; font-weight: 600; margin: 0 0 6px; }
+    .rp-orient { display: grid; grid-template-columns: 1fr 1fr; border-radius: 10px; overflow: hidden; border: 1px solid var(--border); }
+    .rp-orient button { border: 0; padding: 10px 0; font-size: 14px; background: var(--surface-2); color: var(--text); cursor: pointer; }
+    .rp-orient button.on { background: var(--surface-3); font-weight: 600; box-shadow: inset 0 -2px 0 var(--accent, #4c82fb); }
+    .rp-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; margin-top: 8px; }
+    .rp-grid button { display: flex; align-items: center; justify-content: center; gap: 6px; padding: 8px 2px; border-radius: 10px; border: 1.5px solid transparent; background: var(--surface-2); color: var(--text); font-size: 13px; cursor: pointer; min-width: 0; }
+    .rp-grid button.on { border-color: var(--muted); }
+    .rp-grid i { display: block; border: 2px solid var(--muted); border-radius: 3px; flex: none; }
+
     /* Wildcard Tree */
     .wc-group { border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--surface); margin-bottom: 8px; overflow: hidden; }
     .wc-group-head { display: flex; align-items: center; justify-content: space-between; padding: 12px 12px; background: var(--surface-2); cursor: pointer; gap: 8px; }
@@ -697,6 +707,9 @@ monochrome, greyscale, sepia, comic, western comics, (anime screenshot:0.65), cg
           <select id="selUnetQuick" onchange="quickUnetChange(this.value)"></select></label>
       </div>
 
+      <!-- 비율 빠른 선택: 설정 탭 크기와 같은 값을 씀 -->
+      <div class="card" id="ratioQuickCard"><div class="ratio-pick"></div></div>
+
       <!-- LoRA 빠른 선택: 프롬프트 칸과 블록(프리셋) 목록 사이. 설정 탭의 LoRA 목록과 같은 상태를 씀 -->
       <div class="card" id="loraQuickCard">
         <div class="prompt-bar-head" style="margin-bottom:6px">
@@ -947,12 +960,7 @@ monochrome, greyscale, sepia, comic, western comics, (anime screenshot:0.65), cg
 
       <div class="card">
         <div class="card-title">생성 파라미터 (Random workflow 기본값)</div>
-        <div class="row-2" style="margin-bottom:8px">
-          <button class="mini-btn" onclick="setSize(768,1344)">세로 768×1344</button>
-          <button class="mini-btn" onclick="setSize(1344,768)">가로 1344×768</button>
-          <button class="mini-btn" onclick="setSize(896,1152)">3:4 896×1152</button>
-          <button class="mini-btn" onclick="setSize(1024,1024)">정사각 1024×1024</button>
-        </div>
+        <div class="ratio-pick" style="margin-bottom:8px"></div>
         <div class="row-2">
           <label class="field"><span>Width</span><input type="number" id="inpWidth" value="768" step="64" onchange="assemblePrompt()" /></label>
           <label class="field"><span>Height</span><input type="number" id="inpHeight" value="1344" step="64" onchange="assemblePrompt()" /></label>
@@ -1992,7 +2000,7 @@ function onUnetChange(silent) {
   const pick = (id, v) => { const el = get(id); if ([...el.options].some(o => o.value === v)) el.value = v; };
   pick("selSampler", d.sampler); pick("selScheduler", d.scheduler);
   state.preTurbo = null; state.turboApplied = false; state.turboWarned = "";
-  syncUnetQuick();
+  syncUnetQuick(); renderRatioPickers(); syncEmptyFrame();
   if (!silent) { try { localStorage.setItem(UNET_LS, get("selUnet").value); } catch (_) {} }
   if (!silent) toast(`${isTurbo() ? "Turbo" : "일반"} 모델 기본값(${d.steps} steps · CFG ${d.cfg} · ${d.sampler} · ${d.scheduler} · ${d.w}×${d.h})으로 맞췄습니다`);
   assemblePrompt();
@@ -2670,9 +2678,37 @@ function addLoraSlot() {
   if (!state.models.loras.length) { toast("설치된 LoRA가 없습니다."); return; }
   state.loras.push({ name: state.models.loras[0], strength: 0.8 }); renderLoras();
 }
-function setSize(w, h) {
+function setSize(w, h, quiet) {
   document.getElementById("inpWidth").value = w; document.getElementById("inpHeight").value = h;
-  assemblePrompt(); toast(`${w}×${h} 설정됨`);
+  renderRatioPickers(); syncEmptyFrame(); assemblePrompt(); if (!quiet) toast(`${w}×${h} 설정됨`);
+}
+// ---- 비율 선택 (세로형 크기 기준, 가로형은 가로·세로를 맞바꿈. 모두 약 100만 화소) ----
+const RATIOS = [["3:5", 768, 1280], ["1:1", 1024, 1024], ["9:16", 768, 1344], ["3:4", 864, 1152], ["2:3", 832, 1248], ["7:9", 896, 1152], ["1:3", 576, 1728]];
+let ratioOrient = "v";
+function ratioCur() {
+  const w = Number(document.getElementById("inpWidth").value) || 768, h = Number(document.getElementById("inpHeight").value) || 1344;
+  if (w > h) ratioOrient = "h"; else if (w < h) ratioOrient = "v";
+  const hit = RATIOS.find(([, rw, rh]) => (w === rw && h === rh) || (w === rh && h === rw));
+  return { w, h, ratio: hit ? hit[0] : "" };
+}
+function ratioSet(r) {
+  const x = RATIOS.find(q => q[0] === r); if (!x) return;
+  ratioOrient === "h" ? setSize(x[2], x[1]) : setSize(x[1], x[2]);
+}
+function ratioOrientSet(o) {
+  ratioOrient = o;
+  const c = ratioCur();
+  if ((o === "h" && c.w < c.h) || (o === "v" && c.w > c.h)) setSize(c.h, c.w); else renderRatioPickers();
+}
+function renderRatioPickers() {
+  const c = ratioCur(), land = ratioOrient === "h";
+  const html = `<div class="rp-title">비율</div>
+    <div class="rp-orient"><button type="button" class="${land ? "" : "on"}" onclick="ratioOrientSet('v')">세로형</button><button type="button" class="${land ? "on" : ""}" onclick="ratioOrientSet('h')">가로형</button></div>
+    <div class="rp-grid">${RATIOS.map(([r, w, h]) => {
+      const k = 22 / Math.max(w, h), bw = Math.round((land ? h : w) * k), bh = Math.round((land ? w : h) * k);
+      return `<button type="button" class="${c.ratio === r ? "on" : ""}" onclick="ratioSet('${r}')"><i style="width:${bw}px;height:${bh}px"></i>${r}</button>`;
+    }).join("")}</div>`;
+  document.querySelectorAll(".ratio-pick").forEach(el => { el.innerHTML = html; });
 }
 function copyAssembledPrompt() {
   navigator.clipboard?.writeText(assemblePrompt().positive).then(() => toast("프롬프트 복사됨")).catch(() => toast("복사 실패"));
@@ -4427,8 +4463,9 @@ function syncEmptyFrame() {
   const sz = document.getElementById("efSize");
   if (sz) sz.textContent = `${w} × ${h}`;
 }
-document.addEventListener("input", (e) => { if (e.target && (e.target.id === "inpWidth" || e.target.id === "inpHeight")) syncEmptyFrame(); });
-document.addEventListener("change", (e) => { if (e.target && (e.target.id === "inpWidth" || e.target.id === "inpHeight")) syncEmptyFrame(); });
+document.addEventListener("input", (e) => { if (e.target && (e.target.id === "inpWidth" || e.target.id === "inpHeight")) { syncEmptyFrame(); renderRatioPickers(); } });
+document.addEventListener("change", (e) => { if (e.target && (e.target.id === "inpWidth" || e.target.id === "inpHeight")) { syncEmptyFrame(); renderRatioPickers(); } });
+renderRatioPickers();
 
 async function bootstrap() {
   try {

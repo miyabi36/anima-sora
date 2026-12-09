@@ -36,9 +36,14 @@
   .pgrid { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:8px; margin-top:8px; }
   .pgrid label { display:flex; flex-direction:column; gap:3px; font-size:12px; color:var(--muted); min-width:0; }
   .pgrid input, .pgrid select, .pgrid button { box-sizing:border-box; width:100%; min-width:0; font:inherit; font-size:14px; padding:6px 8px; border-radius:8px; border:1px solid var(--border); background:var(--bg); color:var(--text); }
-  .sizes { display:flex; gap:6px; flex-wrap:wrap; margin-top:8px; }
-  .sizes button { font-size:12px; padding:5px 10px; border-radius:999px; border:1px solid var(--border); background:var(--bg); color:var(--text); cursor:pointer; }
-  .sizes button.on { background:#4c82fb; border-color:#4c82fb; color:#fff; }
+  .rp-title { font-size:13px; font-weight:600; margin:8px 0 6px; }
+  .rp-orient { display:grid; grid-template-columns:1fr 1fr; border-radius:10px; overflow:hidden; border:1px solid var(--border); }
+  .rp-orient button { border:0; padding:10px 0; font-size:14px; background:var(--bg); color:var(--text); cursor:pointer; }
+  .rp-orient button.on { background:#4a4d55; color:#fff; font-weight:600; }
+  .rp-grid { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:6px; margin-top:8px; }
+  .rp-grid button { display:flex; align-items:center; justify-content:center; gap:6px; padding:8px 2px; border-radius:10px; border:1.5px solid transparent; background:var(--bg); color:var(--text); font-size:13px; cursor:pointer; min-width:0; }
+  .rp-grid button.on { border-color:#9aa0ad; }
+  .rp-grid i { display:block; border:2px solid #8b91a0; border-radius:3px; flex:none; }
   .empty { color:var(--muted); font-size:13px; text-align:center; padding:24px 0; }
   .viewer { position:fixed; inset:0; background:rgba(0,0,0,.92); display:none; flex-direction:column; z-index:10; }
   .viewer.on { display:flex; }
@@ -87,8 +92,8 @@ multiple views, letterboxed, thick borders, close up, distorted perspective,
 monochrome, greyscale, sepia, comic, western comics, (anime screenshot:0.65), cgi, overly rendered, high contrast, glossy, shiny skin, shiny clothes, oiled, </textarea>
   </div>
   <div class="info" id="info">설정 불러오는 중…<br>처음 생성할 때는 모델을 불러오느라 1~2분 더 걸릴 수 있어요. 그다음부터는 빨라져요.</div>
-  <details class="params" id="params"><summary>생성 설정 (크기·Seed·Steps·CFG·Sampler)</summary>
-    <div class="sizes" id="sizes"></div>
+  <details class="params" id="params"><summary>생성 설정 (비율·Seed·Steps·CFG·Sampler)</summary>
+    <div class="rp-title">비율</div><div class="rp-orient" id="rpOrient"></div><div class="rp-grid" id="rpGrid"></div>
     <div class="pgrid">
       <label>Seed (-1 = 무작위)<input id="pSeed" type="number" value="-1" step="1"></label>
       <label id="pStepsL">Steps<input id="pSteps" type="number" step="1"></label>
@@ -213,12 +218,12 @@ async function loadQuota() {
 }
 // ---- 생성 설정 (서버가 준 한도 안에서만) ----
 let GS = null, P = null;
-const SIZE_NAMES = { portrait: "세로", landscape: "가로", p34: "3:4", square: "정사각" };
 const PKEY = "anima_guest_params_v1";
-function paramDefaults() { return { size: GS.size, seed: -1, steps: GS.steps, cfg: GS.cfg, sampler: GS.sampler, scheduler: GS.scheduler }; }
+function paramDefaults() { return { ratio: GS.ratio, orient: GS.orient, seed: -1, steps: GS.steps, cfg: GS.cfg, sampler: GS.sampler, scheduler: GS.scheduler }; }
 function clampParams(p) {
   const L = GS.limits, d = paramDefaults();
-  if (!L.sizes[p.size]) p.size = d.size;
+  if (!L.ratios.some(x => x.r === p.ratio)) p.ratio = d.ratio;
+  if (p.orient !== "v" && p.orient !== "h") p.orient = d.orient;
   p.steps = Number.isFinite(+p.steps) ? Math.min(L.steps[1], Math.max(L.steps[0], Math.round(+p.steps))) : d.steps;
   p.cfg = Number.isFinite(+p.cfg) ? Math.min(L.cfg[1], Math.max(L.cfg[0], Math.round(+p.cfg * 10) / 10)) : d.cfg;
   if (!L.samplers.includes(p.sampler)) p.sampler = d.sampler;
@@ -231,12 +236,18 @@ function setupParams() {
   let saved = null; try { saved = JSON.parse(localStorage.getItem(PKEY) || "null"); } catch (_) {}
   // 주인이 모델을 바꿨으면(turbo↔일반) 예전 값은 버림
   P = clampParams(saved && saved.turbo === GS.turbo ? saved : paramDefaults());
-  $("sizes").innerHTML = "";
-  for (const [k, [w, h]] of Object.entries(L.sizes)) {
-    const b = document.createElement("button"); b.type = "button"; b.dataset.k = k;
-    b.textContent = `${SIZE_NAMES[k] || k} ${w}×${h}`;
-    b.onclick = () => { P.size = k; paintParams(); saveParams(); };
-    $("sizes").append(b);
+  $("rpOrient").innerHTML = "";
+  for (const [k, name] of [["v", "세로형"], ["h", "가로형"]]) {
+    const b = document.createElement("button"); b.type = "button"; b.dataset.k = k; b.textContent = name;
+    b.onclick = () => { P.orient = k; paintParams(); saveParams(); };
+    $("rpOrient").append(b);
+  }
+  $("rpGrid").innerHTML = "";
+  for (const x of L.ratios) {
+    const b = document.createElement("button"); b.type = "button"; b.dataset.r = x.r;
+    const i = document.createElement("i"); b.append(i, document.createTextNode(x.r));
+    b.onclick = () => { P.ratio = x.r; paintParams(); saveParams(); };
+    $("rpGrid").append(b);
   }
   const fill = (sel, arr) => { sel.innerHTML = ""; for (const x of arr) { const o = document.createElement("option"); o.value = o.textContent = x; sel.append(o); } };
   fill($("pSampler"), L.samplers); fill($("pSched"), L.schedulers);
@@ -247,16 +258,21 @@ function setupParams() {
   paintParams();
 }
 function paintParams() {
-  for (const b of $("sizes").children) b.classList.toggle("on", b.dataset.k === P.size);
+  for (const b of $("rpOrient").children) b.classList.toggle("on", b.dataset.k === P.orient);
+  for (const b of $("rpGrid").children) {
+    b.classList.toggle("on", b.dataset.r === P.ratio);
+    const x = GS.limits.ratios.find(q => q.r === b.dataset.r), land = P.orient === "h", k = 22 / Math.max(x.w, x.h);
+    const i = b.firstChild; i.style.width = Math.round((land ? x.h : x.w) * k) + "px"; i.style.height = Math.round((land ? x.w : x.h) * k) + "px";
+  }
   $("pSeed").value = P.seed; $("pSteps").value = P.steps; $("pCfg").value = P.cfg;
   $("pSampler").value = P.sampler; $("pSched").value = P.scheduler;
-  const [w, h] = GS.limits.sizes[P.size];
+  const rx = GS.limits.ratios.find(q => q.r === P.ratio), [w, h] = P.orient === "h" ? [rx.h, rx.w] : [rx.w, rx.h];
   $("info").innerHTML = `모델 <b>${escapeHtml(GS.model || "-")}</b> · ${P.steps} steps · CFG ${P.cfg} · ${escapeHtml(P.sampler)} · ${escapeHtml(P.scheduler)} · ${w}×${h} · Seed ${P.seed < 0 ? "무작위" : P.seed}<br>처음 생성할 때는 모델을 불러오느라 1~2분 더 걸릴 수 있어요. 그다음부터는 빨라져요.`;
 }
 function saveParams() { try { localStorage.setItem(PKEY, JSON.stringify({ ...P, turbo: GS.turbo })); } catch (_) {} }
 function readParams() {
   if (!GS) return;
-  P = clampParams({ size: P.size, seed: $("pSeed").value === "" ? -1 : $("pSeed").value, steps: $("pSteps").value, cfg: $("pCfg").value, sampler: $("pSampler").value, scheduler: $("pSched").value });
+  P = clampParams({ ratio: P.ratio, orient: P.orient, seed: $("pSeed").value === "" ? -1 : $("pSeed").value, steps: $("pSteps").value, cfg: $("pCfg").value, sampler: $("pSampler").value, scheduler: $("pSched").value });
   paintParams(); saveParams();
 }
 for (const id of ["pSeed", "pSteps", "pCfg", "pSampler", "pSched"]) $(id).addEventListener("change", readParams);

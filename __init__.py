@@ -2550,7 +2550,9 @@ _GUEST_SETTINGS_FILE = EXT_DIR / "guest_settings.json"
 _GUEST_QUOTA_FILE = EXT_DIR / "guest_quota.json"
 _GUEST_JOBS: dict = {}          # prompt_id -> {"t": 등록 시각, "k": 외부인 키}
 _GUEST_MAX_PENDING = 3          # 외부인 작업이 동시에 이만큼 밀려 있으면 잠시 거절
-_GUEST_SIZES = {"portrait": (768, 1344), "landscape": (1344, 768), "p34": (896, 1152), "square": (1024, 1024)}
+# 비율별 세로형 크기(가로형은 가로·세로를 맞바꿈). 모두 약 100만 화소 안팎
+_GUEST_RATIOS = {"3:5": (768, 1280), "1:1": (1024, 1024), "9:16": (768, 1344), "3:4": (864, 1152),
+                 "2:3": (832, 1248), "7:9": (896, 1152), "1:3": (576, 1728)}
 _GUEST_SAMPLERS = ["euler", "euler_ancestral", "er_sde", "dpmpp_2m", "dpmpp_2m_sde", "res_multistep"]
 _GUEST_SCHEDULERS = ["simple", "normal", "karras", "sgm_uniform", "beta"]
 _GUEST_QUOTA: dict = {}
@@ -2893,29 +2895,33 @@ except Exception as _exc:
 def _guest_gen_settings() -> dict:
     unet = _guest_model()
     turbo = bool(unet and re.search(r"turbo", unet, re.I))
-    w, h = _GUEST_SIZES["portrait"]
+    w, h = _GUEST_RATIOS["9:16"]
     steps, cfg, sampler = (8, 1.0, "euler") if turbo else (28, 5.0, "er_sde")
     samplers, schedulers = _get_ksampler_choices()
     lim = {
-        "sizes": {k: list(v) for k, v in _GUEST_SIZES.items()},
+        "ratios": [{"r": k, "w": v[0], "h": v[1]} for k, v in _GUEST_RATIOS.items()],
         "steps": [4, 12] if turbo else [12, 40],
         "cfg": [1.0, 2.0] if turbo else [3.0, 7.0],
         "samplers": [x for x in _GUEST_SAMPLERS if x in samplers] or [sampler],
         "schedulers": [x for x in _GUEST_SCHEDULERS if x in schedulers] or ["simple"],
     }
     return {"model": unet, "turbo": turbo, "steps": steps, "cfg": cfg, "sampler": sampler, "scheduler": "simple",
-            "size": "portrait", "width": w, "height": h, "limits": lim}
+            "ratio": "9:16", "orient": "v", "width": w, "height": h, "limits": lim}
 
 
 def _guest_apply_params(g: dict, body: dict) -> tuple[dict, str]:
     """외부인이 고른 값을 서버 한도 안에서만 받아들임. 어긋나면 (g, 오류문구)"""
     lim = g["limits"]
     out = dict(g)
-    size = str(body.get("size") or "portrait")
-    if size not in _GUEST_SIZES:
-        return g, "크기는 정해진 4가지 중에서만 고를 수 있어요"
-    out["size"] = size
-    out["width"], out["height"] = _GUEST_SIZES[size]
+    ratio = str(body.get("ratio") or "9:16")
+    orient = str(body.get("orient") or "v")
+    if ratio not in _GUEST_RATIOS or orient not in ("v", "h"):
+        return g, "비율은 정해진 목록에서만 고를 수 있어요"
+    w, h = _GUEST_RATIOS[ratio]
+    if orient == "h":
+        w, h = h, w
+    out["ratio"], out["orient"] = ratio, orient
+    out["width"], out["height"] = w, h
     try:
         if body.get("steps") not in (None, ""):
             st = int(body["steps"])
