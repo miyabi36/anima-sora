@@ -1140,7 +1140,7 @@ async def upload_wildcards(request: web.Request) -> web.Response:
 
 
 # ----------------------------------------------- LoRA 링크로 받기 ----
-_LORA_JOB: dict = {"state": "idle", "log": [], "new": [], "error": ""}
+_LORA_JOB: dict = {"state": "idle", "log": [], "new": [], "error": "", "total": 0, "idx": 0, "cur": "", "failed": []}
 _LORA_EXTS = (".safetensors", ".pt", ".ckpt")
 
 
@@ -1210,7 +1210,139 @@ async def lora_download(request: web.Request) -> web.Response:
 
 @routes.get("/mobile_api/lora/status")
 async def lora_status(request: web.Request) -> web.Response:
-    return web.json_response({**_LORA_JOB, "all": sorted(_lora_files(_lora_dir()))})
+    mb = 0
+    try:
+        if _LORA_JOB.get("state") == "running" and _LORA_JOB.get("cur"):
+            mb = round((_lora_dir() / (str(_LORA_JOB["cur"]) + ".part")).stat().st_size / 1048576)
+    except Exception:
+        pass
+    return web.json_response({**_LORA_JOB, "part_mb": mb, "all": sorted(_lora_files(_lora_dir()))})
+
+# ----------------------------- 구글 드라이브 폴더에서 LoRA 골라 받기 ----
+LORA_DRIVE_FOLDER = "1x6Mdkbub5Wt1poJkTNaJxFQl6a5a8JrD"
+_DRIVE_ID_RE = re.compile(r"[A-Za-z0-9_-]{10,}")
+
+
+def _drive_folder_id(raw: str) -> str:
+    raw = (raw or "").strip()
+    m = re.search(r"/folders/([A-Za-z0-9_-]{10,})", raw)
+    if m:
+        return m.group(1)
+    return raw if _DRIVE_ID_RE.fullmatch(raw) else LORA_DRIVE_FOLDER
+
+
+def _drive_list(folder: str) -> list[dict]:
+    import gdown
+    res = gdown.download_folder(id=folder, skip_download=True, quiet=True, use_cookies=False)
+    out = []
+    for x in res or []:
+        p = str(getattr(x, "path", "") or "").replace("\\", "/")
+        fid = str(getattr(x, "id", "") or "")
+        if fid and p.lower().endswith(_LORA_EXTS):
+            out.append({"id": fid, "name": p.rsplit("/", 1)[-1], "dir": p.rsplit("/", 1)[0] if "/" in p else ""})
+    out.sort(key=lambda o: (o["dir"].lower(), o["name"].lower()))
+    return out
+
+
+async def _ensure_gdown() -> bool:
+    async def _has() -> bool:
+        p = await asyncio.create_subprocess_exec(sys.executable, "-c", "import gdown",
+                                                 stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
+        return await p.wait() == 0
+    if await _has():
+        return True
+    pip = await asyncio.create_subprocess_exec(sys.executable, "-m", "pip", "install", "-q", "gdown",
+                                               stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
+    await pip.wait()
+    return await _has()
+
+
+@routes.get("/mobile_api/lora/drive_list")
+async def lora_drive_list(request: web.Request) -> web.Response:
+    folder = _drive_folder_id(request.query.get("folder", ""))
+    if not await _ensure_gdown():
+        return web.json_response({"error": "gdown을 설치하지 못했습니다."}, status=500)
+    try:
+        items = await asyncio.wait_for(asyncio.to_thread(_drive_list, folder), 60)
+    except asyncio.TimeoutError:
+        return web.json_response({"error": "드라이브 응답이 없습니다. 잠시 뒤 다시 눌러 주세요."}, status=504)
+    except Exception as exc:
+        return web.json_response({"error": ("목록을 못 가져왔습니다: " + str(exc))[:240]}, status=502)
+    have = {n.rsplit("/", 1)[-1].lower() for n in _lora_files(_lora_dir())}
+    for it in items:
+        it["have"] = it["name"].lower() in have
+    return web.json_response({"folder": folder, "items": items})
+
+
+async def _run_drive_job(items: list) -> None:
+    d = _lora_dir()
+    d.mkdir(parents=True, exist_ok=True)
+    before = _lora_files(d)
+    _LORA_JOB.update(state="running", log=[], new=[], error="", total=len(items), idx=0, cur="", failed=[])
+    try:
+        if not await _ensure_gdown():
+            _LORA_JOB.update(state="error", error="gdown을 설치하지 못했습니다.")
+            return
+        fails = []
+        for i, (fid, name) in enumerate(items, 1):
+            _LORA_JOB.update(idx=i, cur=name)
+            dest = d / name
+            if dest.exists() and dest.stat().st_size > 0:
+                continue
+            part = d / (name + ".part")
+            proc = await asyncio.create_subprocess_exec(
+                sys.executable, "-m", "gdown", "-q", f"https://drive.google.com/uc?id={fid}", "-O", str(part),
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+            )
+            assert proc.stdout is not None
+            tail = (await proc.stdout.read()).decode("utf-8", errors="ignore").strip()
+            rc = await proc.wait()
+            ok = rc == 0 and part.exists() and part.stat().st_size > 1024
+            if ok:
+                with open(part, "rb") as fh:
+                    head = fh.read(64).lower()
+                ok = b"<html" not in head and b"<!doctype" not in head
+            if ok:
+                os.replace(part, dest)
+            else:
+                try:
+                    part.unlink()
+                except OSError:
+                    pass
+                fails.append(name)
+                if tail:
+                    _LORA_JOB["log"] = (_LORA_JOB["log"] + [tail[-200:]])[-4:]
+        new = sorted(_lora_files(d) - before)
+        _LORA_JOB.update(new=new, failed=fails)
+        if fails and not new:
+            _LORA_JOB.update(state="error", error="받기 실패: " + ", ".join(fails[:3]) + (" / " + _LORA_JOB["log"][-1] if _LORA_JOB["log"] else ""))
+        else:
+            _LORA_JOB["state"] = "done"
+    except Exception as exc:
+        _LORA_JOB.update(state="error", error=str(exc)[:300])
+
+
+@routes.post("/mobile_api/lora/drive_get")
+async def lora_drive_get(request: web.Request) -> web.Response:
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    items = []
+    for it in (body.get("items") or [])[:60]:
+        if not isinstance(it, dict):
+            continue
+        fid = str(it.get("id") or "")
+        name = os.path.basename(str(it.get("name") or "").replace("\\", "/"))
+        if _DRIVE_ID_RE.fullmatch(fid) and name.lower().endswith(_LORA_EXTS) and not name.startswith("."):
+            items.append((fid, name))
+    if not items:
+        return web.json_response({"error": "받을 LoRA를 골라 주세요."}, status=400)
+    if _LORA_JOB.get("state") == "running":
+        return web.json_response({"error": "다른 LoRA를 받는 중입니다."}, status=409)
+    asyncio.create_task(_run_drive_job(items))
+    return web.json_response({"status": "started", "total": len(items)})
+
 
 
 @routes.post("/mobile_api/restart")
