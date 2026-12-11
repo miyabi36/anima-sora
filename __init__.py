@@ -17,6 +17,7 @@ import shutil
 import subprocess
 import sys
 import time
+import uuid
 import re
 import tempfile
 import zipfile
@@ -908,7 +909,7 @@ async def serve_pose_sheet(request: web.Request) -> web.StreamResponse:
     return web.FileResponse(f, headers={"Cache-Control": "no-cache"})
 
 
-_POSE_IMG_RE = re.compile(r"^chars/[a-z0-9_-]+/[a-z0-9_-]+\.(webp|png)$")
+_POSE_IMG_RE = re.compile(r"^chars/[a-z0-9_-]+/(?:_c/)?[a-z0-9_-]+\.(webp|png)$")
 
 
 @routes.get("/mobile_api/pose/img")
@@ -938,18 +939,131 @@ async def pose_clear(request: web.Request) -> web.Response:
     if d.parent != base or not d.is_dir():
         return web.json_response({"ok": True, "deleted": 0})
     n = 0
-    for f in d.iterdir():
-        if f.is_file() and f.suffix.lower() in (".webp", ".png"):
-            try:
-                f.unlink()
-                n += 1
-            except Exception:
-                pass
+    for sub in (d / "_c", d):
+        if not sub.is_dir():
+            continue
+        for f in sub.iterdir():
+            if f.is_file() and f.suffix.lower() in (".webp", ".png"):
+                try:
+                    f.unlink()
+                    n += 1
+                except Exception:
+                    pass
+        try:
+            sub.rmdir()
+        except Exception:
+            pass
+    return web.json_response({"ok": True, "deleted": n})
+
+
+# ---- 포즈 시트: 서버가 직접 큐에 제출 (페이지를 나가도 끝까지 제출됨) ----
+_POSE_BATCHES: dict = {}
+
+
+async def _pose_run_batch(st: dict, jobs: list, front: bool) -> None:
+    import aiohttp
+    port = getattr(PromptServer.instance, "port", None) or 8188
     try:
-        d.rmdir()
+        async with aiohttp.ClientSession() as sess:
+            for j in jobs:
+                if st.get("cancel"):
+                    break
+                key = str(j.get("key", ""))
+                try:
+                    async with sess.post(f"http://127.0.0.1:{port}/prompt",
+                                         json={"prompt": j.get("workflow"), "client_id": st["cid"], "front": front}) as r:
+                        d = await r.json(content_type=None)
+                    if isinstance(d, dict) and d.get("prompt_id"):
+                        st["res"][key] = {"prompt_id": d["prompt_id"]}
+                    else:
+                        err = (d or {}).get("error") if isinstance(d, dict) else None
+                        msg = (err or {}).get("message") if isinstance(err, dict) else str(err or d)[:200]
+                        st["res"][key] = {"error": str(msg)[:200]}
+                except Exception as exc:
+                    st["res"][key] = {"error": type(exc).__name__}
+    finally:
+        st["done"] = True
+
+
+@routes.post("/mobile_api/pose/batch")
+async def pose_batch(request: web.Request) -> web.Response:
+    """여러 장의 생성 요청을 한 번에 받아, 서버가 ComfyUI 큐에 차례로 넣는다 (브라우저가 닫혀도 계속)."""
+    try:
+        data = await request.json()
+    except Exception:
+        return web.json_response({"error": "bad json"}, status=400)
+    if data.get("cancel"):
+        c = _POSE_BATCHES.get(str(data.get("cancel")))
+        if c:
+            c["cancel"] = True
+        return web.json_response({"ok": True})
+    jobs = data.get("jobs") or []
+    if not isinstance(jobs, list) or not jobs:
+        return web.json_response({"error": "no jobs"}, status=400)
+    now = time.time()
+    for k in [k for k, v in _POSE_BATCHES.items() if now - v["ts"] > 6 * 3600]:
+        _POSE_BATCHES.pop(k, None)
+    bid = uuid.uuid4().hex[:12]
+    st = {"ts": now, "total": len(jobs), "res": {}, "done": False, "cid": "pose-" + bid}
+    _POSE_BATCHES[bid] = st
+    asyncio.get_event_loop().create_task(_pose_run_batch(st, jobs, bool(data.get("front"))))
+    return web.json_response({"id": bid, "total": len(jobs)})
+
+
+@routes.get("/mobile_api/pose/batch")
+async def pose_batch_get(request: web.Request) -> web.Response:
+    st = _POSE_BATCHES.get(request.query.get("id", ""))
+    if not st:
+        return web.json_response({"error": "unknown"}, status=404)
+    return web.json_response({"total": st["total"], "res": st["res"], "done": st["done"]})
+
+
+@routes.get("/mobile_api/pose/stat")
+async def pose_stat(request: web.Request) -> web.Response:
+    """사진 파일이 있는지·언제 만들어졌는지 (기록이 사라져도 완료를 알 수 있게)."""
+    rel = request.query.get("p", "")
+    if not _POSE_IMG_RE.match(rel):
+        return web.json_response({"exists": False})
+    f = (_pose_dir() / rel).resolve()
+    if _pose_dir().resolve() not in f.parents or not f.is_file():
+        return web.json_response({"exists": False})
+    return web.json_response({"exists": True, "mtime": int(f.stat().st_mtime * 1000)})
+
+
+@routes.post("/mobile_api/pose/pick")
+async def pose_pick(request: web.Request) -> web.Response:
+    """9장 후보 중 하나를 최종본(<포즈>.webp)으로 확정하고 나머지 후보 파일은 지운다."""
+    try:
+        data = await request.json()
+    except Exception:
+        data = {}
+    cid = re.sub(r"[^a-z0-9_-]", "", str(data.get("id", "")).lower())
+    pose = re.sub(r"[^a-z0-9_-]", "", str(data.get("pose", "")).lower())
+    slot = re.sub(r"[^a-z0-9_-]", "", str(data.get("slot", "")).lower())
+    if not (cid and pose and slot):
+        return web.json_response({"error": "bad args"}, status=400)
+    base = (_pose_dir() / "chars").resolve()
+    d = (base / cid).resolve()
+    cdir = d / "_c"
+    src = cdir / f"{pose}_{slot}.webp"
+    if d.parent != base or not src.is_file():
+        return web.json_response({"error": "후보 파일이 없어요"}, status=404)
+    dst = d / f"{pose}.webp"
+    tmp = d / f".{pose}.pick.tmp"
+    shutil.copyfile(src, tmp)
+    os.replace(tmp, dst)
+    n = 0
+    for f in cdir.glob(f"{pose}_*.webp"):
+        try:
+            f.unlink()
+            n += 1
+        except Exception:
+            pass
+    try:
+        cdir.rmdir()
     except Exception:
         pass
-    return web.json_response({"ok": True, "deleted": n})
+    return web.json_response({"ok": True, "removed": n, "mtime": int(dst.stat().st_mtime * 1000)})
 
 
 @routes.get("/ipad")
