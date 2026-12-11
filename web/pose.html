@@ -79,7 +79,7 @@ const U = p => BASE + p;
 const LS1 = "anima_pose_sheet_v1", LS2 = "anima_pose_sheet_v2";
 const NL = String.fromCharCode(10);
 const STYLE_BASE = "anime style, clean line art, soft cel shading, detailed face, centered, single illustration, @BG@, simple background, no text, no watermark, even soft lighting, character as a teacher";
-const FRAMES = {full:"full body, standing, full figure visible with margin", cowboy:"cowboy shot, head to thighs, hands in frame, hands clearly visible", upper:"upper body, head to waist, close-up framing, hands in frame, hands clearly visible"};
+const FRAMES = {full:"full body, standing, full figure visible with margin", cowboy:"cowboy shot, from head to thighs, cropped at thighs, hands in frame, hands clearly visible", upper:"upper body, from waist up, close-up, cropped at waist, head to waist, hands in frame, hands clearly visible"};
 const frameKey = pose => { const v = $("frame") && $("frame").value; if(FRAMES[v]) return v; return (pose && FRAMES[pose[3]]) ? pose[3] : "cowboy"; };
 const BGC = {
   green:["초록 #00FF00","green","00FF00"], cyan:["하늘 #00FFFF","cyan","00FFFF"], blue:["파랑 #0000FF","blue","0000FF"],
@@ -98,7 +98,8 @@ function bgcOf(ch){
   return ks.find(k => !bad.has(k) && !used.has(k)) || ks.find(k => !bad.has(k)) || "green";
 }
 const bgPhrase = ch => { const v = $("bg") && $("bg").value; if(v !== "char" && v !== "magenta") return "plain solid white background"; const c = BGC[bgcOf(ch)]; return "plain solid flat " + c[1] + " background, solid #" + c[2] + " background, no gradient, no shadow on background"; };
-const styleText = (pose, ch) => FRAMES[frameKey(pose)] + ", " + STYLE_BASE.replace("@BG@", bgPhrase(ch));
+const frameText = pose => FRAMES[frameKey(pose)];
+const styleText = (pose, ch) => STYLE_BASE.replace("@BG@", bgPhrase(ch));
 const NEG = "multiple views, split screen, comic, collage, duplicate, extra fingers, fewer fingers, fused fingers, missing fingers, mutated hands, bad hands, cropped, blurry, text, watermark, background, multiple characters, different outfit, inconsistent face";
 const POSES = [
 ["greet","인사","one arm raised waving, open palm facing viewer with fingers spread and thumb clear, wrist visible, other arm behind back, warm friendly smile, eyes open, slightly tilted head","cowboy"],
@@ -233,7 +234,7 @@ const safeId = (n, fb) => (String(n || "").toLowerCase().replace(/[^a-z0-9_-]/g,
 function negCommon(){ return ($("neg").value || "").split(NL).join(" ").replace(/ +/g, " ").trim() || NEG; }
 function resetNeg(){ $("neg").value = NEG; saveState(); showFull(); refreshOv(); }
 function composed(ch, pose, tags){
-  return dedupeTags(["solo, 1girl", $("artist").value, tags === undefined ? ch.tags : tags, poseText(ch, pose), styleText(pose, ch)].map(s => s.trim()).filter(Boolean).join(", "));
+  return dedupeTags(["solo, 1girl", frameText(pose), $("artist").value, tags === undefined ? ch.tags : tags, poseText(ch, pose), styleText(pose, ch)].map(s => s.trim()).filter(Boolean).join(", "));
 }
 function fullPrompt(ch, pose, tags){
   const o = (ch.ov || {})[pose[0]] || {};
