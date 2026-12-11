@@ -36,6 +36,7 @@ EXT_DIR = Path(__file__).resolve().parent
 WEB_DIR = EXT_DIR / "web"
 DEFAULT_PRESETS_PATH = EXT_DIR / "default_presets.json"
 USER_PRESETS_PATH = EXT_DIR / "user_presets.json"
+DRIVE_RESTORED_FLAG = EXT_DIR / ".drive_presets_restored"
 
 NODE_CLASS_MAPPINGS = {}
 NODE_DISPLAY_NAME_MAPPINGS = {}
@@ -482,7 +483,15 @@ def _load_presets() -> dict:
             user = json.loads(USER_PRESETS_PATH.read_text(encoding="utf-8"))
             try:
                 default = json.loads(DEFAULT_PRESETS_PATH.read_text(encoding="utf-8"))
-                if _merge_new_defaults(user, default):
+                if DRIVE_RESTORED_FLAG.exists():
+                    # 설치 스크립트가 드라이브(구글 로그인으로 저장한 사본)에서 프리셋을 통째로 가져온 직후:
+                    # 기본 예시를 합치지 않고 그 파일 그대로 쓴다 (이후 업데이트부터 새 기본 예시를 합침)
+                    ids = {b.get("id") for c in default.get("categories", []) for b in c.get("blocks", [])}
+                    if not ids <= set(user.get("seeded_default_ids") or []):
+                        user["seeded_default_ids"] = sorted(set(user.get("seeded_default_ids") or []) | ids)
+                        _save_presets(user)
+                    DRIVE_RESTORED_FLAG.unlink(missing_ok=True)
+                elif _merge_new_defaults(user, default):
                     _save_presets(user)
                     _sync_presets_to_gdrive()
             except Exception:
