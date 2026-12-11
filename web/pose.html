@@ -49,6 +49,7 @@ details{margin-bottom:8px}summary{color:var(--mu);cursor:pointer;padding:4px 0}
  <div class="row" style="display:block"><div class="st" style="margin-bottom:2px">모델에 전달되는 전체 프롬프트</div><div class="pt" id="fullp" style="max-height:160px"></div></div>
  <details><summary>모델 · 로라 · 옵션 (모든 탭 공통)</summary>
   <div class="row"><select id="unet"></select><select id="lora"></select></div>
+  <div class="row"><select id="bg"><option value="white">배경: 흰색 (기본)</option><option value="magenta">배경: 마젠타 #FF00FF (투명 추출용)</option></select></div>
   <div class="row"><select id="frame"><option value="auto">구도: 포즈별 자동 (추천)</option><option value="cowboy">구도: 전부 카우보이샷 (머리~허벅지)</option><option value="upper">구도: 전부 상반신 (머리~허리)</option><option value="full">구도: 전부 전신 (다리까지)</option></select></div>
   <div class="row"><input class="full" id="artist" type="text" placeholder="작가 태그"></div>
   <div class="row" style="display:block"><div class="st" style="margin-bottom:2px">공통 네거티브 (모든 탭·모든 포즈, 포즈별 수정이 있으면 그게 우선)</div><textarea id="neg" style="width:100%;min-height:90px;background:#0e1014;color:#e6e8ee;border:1px solid #2a2f3a;border-radius:6px;padding:6px;font:13px system-ui,sans-serif;box-sizing:border-box;resize:vertical"></textarea><button class="sub" onclick="resetNeg()">네거티브 기본값</button></div>
@@ -76,10 +77,12 @@ const BASE = location.pathname.replace(/\/pose\/?$/, "");
 const U = p => BASE + p;
 const LS1 = "anima_pose_sheet_v1", LS2 = "anima_pose_sheet_v2";
 const NL = String.fromCharCode(10);
-const STYLE_BASE = "anime style, clean line art, soft cel shading, detailed face, centered, single illustration, plain solid white background, simple background, no text, no watermark, even soft lighting, character as a teacher";
+const STYLE_BASE = "anime style, clean line art, soft cel shading, detailed face, centered, single illustration, @BG@, simple background, no text, no watermark, even soft lighting, character as a teacher";
 const FRAMES = {full:"full body, standing, full figure visible with margin", cowboy:"cowboy shot, head to thighs, hands in frame, hands clearly visible", upper:"upper body, head to waist, close-up framing, hands in frame, hands clearly visible"};
 const frameKey = pose => { const v = $("frame") && $("frame").value; if(FRAMES[v]) return v; return (pose && FRAMES[pose[3]]) ? pose[3] : "cowboy"; };
-const styleText = pose => FRAMES[frameKey(pose)] + ", " + STYLE_BASE;
+const BGS = {white:"plain solid white background", magenta:"plain solid flat magenta background, solid #FF00FF background, no gradient, no shadow on background"};
+const bgKey = () => { const v = $("bg") && $("bg").value; return BGS[v] ? v : "white"; };
+const styleText = pose => FRAMES[frameKey(pose)] + ", " + STYLE_BASE.replace("@BG@", BGS[bgKey()]);
 const NEG = "multiple views, split screen, comic, collage, duplicate, extra fingers, fewer fingers, fused fingers, missing fingers, mutated hands, bad hands, cropped, blurry, text, watermark, background, multiple characters, different outfit, inconsistent face";
 const POSES = [
 ["greet","인사","one arm raised waving, open palm facing viewer with fingers spread and thumb clear, wrist visible, other arm relaxed at side with natural relaxed fingers, warm friendly smile, eyes open, slightly tilted head","cowboy"],
@@ -136,7 +139,7 @@ function loadState(){
 }
 function persist(){ try{ localStorage.setItem(LS2, JSON.stringify(S)); }catch(_){} }
 function saveState(){
-  S.cfg = {unet:$("unet").value, lora:$("lora").value, artist:$("artist").value, neg:$("neg").value, ls:$("ls").value, q:$("q").value, up:$("up").checked, frame2:$("frame").value};
+  S.cfg = {unet:$("unet").value, lora:$("lora").value, artist:$("artist").value, neg:$("neg").value, ls:$("ls").value, q:$("q").value, up:$("up").checked, frame2:$("frame").value, bg2:$("bg").value};
   const ch = cur(); if(ch){ ch.name = safeId($("name").value, ch.name); ch.tags = $("tags").value; }
   persist();
 }
@@ -163,7 +166,7 @@ const pick = (list, re) => list.find(n => re.test(n)) || list[0];
 
 async function init(){
   const c = S.cfg;
-  $("neg").value = c.neg || NEG; $("artist").value = c.artist; $("ls").value = c.ls; $("q").value = c.q; $("up").checked = !!c.up; $("frame").value = (c.frame2 === "auto" || FRAMES[c.frame2]) ? c.frame2 : "auto";
+  $("neg").value = c.neg || NEG; $("artist").value = c.artist; $("ls").value = c.ls; $("q").value = c.q; $("up").checked = !!c.up; $("frame").value = (c.frame2 === "auto" || FRAMES[c.frame2]) ? c.frame2 : "auto"; $("bg").value = BGS[c.bg2] ? c.bg2 : "white";
   try{
     info.unets = (await jget("/object_info/UNETLoader")).UNETLoader.input.required.unet_name[0];
     info.loras = (await jget("/object_info/LoraLoaderModelOnly")).LoraLoaderModelOnly.input.required.lora_name[0];
@@ -175,7 +178,7 @@ async function init(){
   fill($("unet"), info.unets, c.unet, /turbo/i);
   fill($("lora"), info.loras, c.lora, /sparklin/i);
   if(!info.rtx){ $("up").disabled = true; $("up").parentElement.style.opacity = .5; }
-  ["name","tags","artist","neg","unet","lora","ls","q","up","frame"].forEach(i => {
+  ["name","tags","artist","neg","unet","lora","ls","q","up","frame","bg"].forEach(i => {
     $(i).addEventListener("change", () => { saveState(); if(i === "name") $("name").value = cur().name; renderTabs(); });
     $(i).addEventListener("input", () => { showFull(); refreshOv(); });
   });
