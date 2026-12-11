@@ -49,6 +49,7 @@ details{margin-bottom:8px}summary{color:var(--mu);cursor:pointer;padding:4px 0}
  <div class="row" style="display:block"><div class="st" style="margin-bottom:2px">모델에 전달되는 전체 프롬프트</div><div class="pt" id="fullp" style="max-height:160px"></div></div>
  <details><summary>모델 · 로라 · 옵션 (모든 탭 공통)</summary>
   <div class="row"><select id="unet"></select><select id="lora"></select></div>
+  <div class="row"><select id="frame"><option value="auto">구도: 포즈별 자동 (추천)</option><option value="cowboy">구도: 전부 카우보이샷 (머리~허벅지)</option><option value="upper">구도: 전부 상반신 (머리~허리)</option><option value="full">구도: 전부 전신 (다리까지)</option></select></div>
   <div class="row"><input class="full" id="artist" type="text" placeholder="작가 태그"></div>
   <div class="row" style="display:block"><div class="st" style="margin-bottom:2px">공통 네거티브 (모든 탭·모든 포즈, 포즈별 수정이 있으면 그게 우선)</div><textarea id="neg" style="width:100%;min-height:90px;background:#0e1014;color:#e6e8ee;border:1px solid #2a2f3a;border-radius:6px;padding:6px;font:13px system-ui,sans-serif;box-sizing:border-box;resize:vertical"></textarea><button class="sub" onclick="resetNeg()">네거티브 기본값</button></div>
   <div class="row">
@@ -75,38 +76,41 @@ const BASE = location.pathname.replace(/\/pose\/?$/, "");
 const U = p => BASE + p;
 const LS1 = "anima_pose_sheet_v1", LS2 = "anima_pose_sheet_v2";
 const NL = String.fromCharCode(10);
-const STYLE = "anime style, clean line art, soft cel shading, detailed face, full body, standing, centered, single illustration, plain solid white background, simple background, no text, no watermark, full figure visible with margin, even soft lighting, character as a teacher";
-const NEG = "multiple views, split screen, comic, collage, duplicate, extra fingers, bad hands, cropped, blurry, text, watermark, background, multiple characters, different outfit, inconsistent face";
+const STYLE_BASE = "anime style, clean line art, soft cel shading, detailed face, centered, single illustration, plain solid white background, simple background, no text, no watermark, even soft lighting, character as a teacher";
+const FRAMES = {full:"full body, standing, full figure visible with margin", cowboy:"cowboy shot, head to thighs, hands in frame, hands clearly visible", upper:"upper body, head to waist, close-up framing, hands in frame, hands clearly visible"};
+const frameKey = pose => { const v = $("frame") && $("frame").value; if(FRAMES[v]) return v; return (pose && FRAMES[pose[3]]) ? pose[3] : "cowboy"; };
+const styleText = pose => FRAMES[frameKey(pose)] + ", " + STYLE_BASE;
+const NEG = "multiple views, split screen, comic, collage, duplicate, extra fingers, fewer fingers, fused fingers, missing fingers, mutated hands, bad hands, cropped, blurry, text, watermark, background, multiple characters, different outfit, inconsistent face";
 const POSES = [
-["greet","인사","waving one hand, warm friendly smile, eyes open, slightly tilted head, welcoming gesture"],
-["correct","정답","thumbs up with one hand, proud bright smile, gentle wink or happy eyes"],
-["wrong","오답","arms crossed in an X shape in front of chest, apologetic serious expression, small frown"],
-["think","생각","chin resting on one hand, other arm across body, looking up and to the side, thoughtful expression"],
-["point","가리키기","pointing to the side with one arm extended, looking toward the pointed direction, calm confident expression"],
-["idea","아이디어","raising one index finger up, lightbulb-moment expression, bright widened eyes, small smile"],
-["pointer","지시봉","holding a long teacher's pointer stick, pointing it toward the side, explaining pose, composed smile"],
-["finger","한 가지","one index finger raised near the face, explaining gently, soft smile"],
-["palms","손바닥","both palms open facing up at waist height, presenting gesture, friendly encouraging smile"],
-["book","책","holding an open book in both hands, looking down at the book then slightly toward viewer, calm reading expression"],
-["glasses","안경","adjusting glasses with one hand, sharp attentive eyes, slightly smug smile, careful look"],
-["two","두 가지","making a V sign with two fingers raised, explaining expression, small smile"],
-["clock","시계","pointing at a wall clock beside her, other hand on hip, looking at clock, time-check expression"],
-["board","칠판","seen from behind or three-quarter back view, writing on a blackboard with chalk, looking over shoulder toward viewer"],
-["ask","질문","head tilted to one side, one finger on cheek, curious questioning expression, small question mark above head"],
-["hint","힌트","leaning forward, hand cupped beside mouth as if whispering, conspiratorial smile"],
-["secret","비밀","finger over lips shush gesture, playful wink, mischievous smile"],
-["inspect","돋보기","holding a magnifying glass up to one eye, leaning forward, focused detective expression"],
-["stern","엄격","arms folded across chest, stern serious look, eyebrows furrowed, slight pout"],
-["sweat","당황","flustered, sweat drop on temple, nervous awkward smile, one hand raised defensively"],
-["comfort","격려","gentle smile, kind expression, open eyes, looking at viewer, leaning forward, reaching towards viewer, one hand raised, outstretched arm, palm down, open hand, patting head"],
-["confident","자신감","one hand on hip, other hand clenched lightly, confident proud smile, chest slightly forward"],
-["ponder","숙고","looking up thoughtfully, hand near chin, eyes up and away, contemplative expression"],
-["fight","파이팅","both fists clenched in front of chest, cheering expression, determined smile, energetic"],
-["study","공부","sitting at a desk with pencil, writing in notebook, focused expression, side or three-quarter view"],
-["peek","빼꼼","peeking out from behind a wall edge, only half of body visible, shy smile, eyes toward viewer"],
-["celebrate","축하","both arms raised in joy, confetti falling, big open smile, eyes closed in happiness"],
-["trophy","트로피","holding a golden trophy up with both hands, beaming proud smile"],
-["graduate","졸업","wearing a graduation cap, holding a rolled diploma, proud smile, slight bow of head"],
+["greet","인사","one arm raised waving, open palm facing viewer with fingers spread and thumb clear, wrist visible, other arm relaxed at side with natural relaxed fingers, warm friendly smile, eyes open, slightly tilted head","cowboy"],
+["correct","정답","one hand giving a thumbs up in front of chest, thumb pointing up, other four fingers curled into a fist, wrist visible, other arm relaxed at side with natural relaxed fingers, proud bright smile, gentle wink or happy eyes","upper"],
+["wrong","오답","both forearms crossed in an X shape in front of chest, both hands clearly visible with fingers extended and separated, wrists visible, apologetic serious expression, small frown","upper"],
+["think","생각","one hand under chin with fingers curled loosely, index finger resting on cheek, wrist visible, the other arm across the body supporting the elbow with relaxed fingers, looking up and to the side, thoughtful expression","upper"],
+["point","가리키기","one arm fully extended to the side, hand pointing with index finger extended and other fingers curled, wrist visible, other hand relaxed at side with natural fingers, looking toward the pointed direction, calm confident expression","cowboy"],
+["idea","아이디어","one hand raised beside the face with only the index finger pointing up, other fingers curled into the palm, thumb tucked, wrist visible, other hand relaxed at side with natural fingers, lightbulb-moment expression, bright widened eyes, small smile","upper"],
+["pointer","지시봉","one hand gripping a long teacher's pointer stick with fingers wrapped around the handle, thumb visible, stick pointing toward the side, other hand relaxed at side with natural fingers, wrists visible, explaining pose, composed smile","cowboy"],
+["finger","한 가지","one hand raised near the face, only the index finger extended upward, other fingers curled, thumb tucked, wrist visible, other hand relaxed at side with natural fingers, explaining gently, soft smile","upper"],
+["palms","손바닥","both hands clearly visible at waist height, both palms open facing up, fingers separated and slightly curved, thumbs clear, wrists visible, sleeves not covering the hands, presenting gesture, friendly encouraging smile","cowboy"],
+["book","책","both hands clearly visible holding an open book, left hand supporting the bottom of the book with fingers underneath, right hand holding the edge of the page with thumb on top, wrists visible, looking down at the book then slightly toward viewer, calm reading expression","cowboy"],
+["glasses","안경","one hand raised to the face, thumb and index finger pinching the frame of the glasses at the temple, other fingers slightly curled, wrist visible, other hand relaxed at side with natural fingers, sharp attentive eyes, slightly smug smile, careful look","upper"],
+["two","두 가지","one hand raised beside the face making a V sign, index and middle fingers extended and separated, ring finger and pinky curled, thumb holding them down, palm facing viewer, wrist visible, other hand relaxed at side with natural fingers, explaining expression, small smile","upper"],
+["clock","시계","one arm extended pointing at a wall clock beside her with index finger extended, other fingers curled, wrist visible, other hand resting on hip with fingers visible and thumb behind, looking at clock, time-check expression","cowboy"],
+["board","칠판","seen from behind or three-quarter back view, one hand holding a piece of chalk with thumb and index finger writing on a blackboard, wrist visible, other arm relaxed at side with natural fingers, looking over shoulder toward viewer","cowboy"],
+["ask","질문","head tilted to one side, one hand raised with index finger resting lightly on cheek, other fingers curled, wrist visible, other arm relaxed at side with natural fingers, curious questioning expression, small question mark above head","upper"],
+["hint","힌트","leaning forward, one hand cupped beside the mouth with fingers together and palm facing the mouth, wrist visible, other hand relaxed at side with natural fingers, conspiratorial smile","upper"],
+["secret","비밀","one hand raised with index finger pressed vertically against the lips, other fingers curled, wrist visible, other arm relaxed at side with natural fingers, shush gesture, playful wink, mischievous smile","upper"],
+["inspect","돋보기","one hand holding a magnifying glass up to one eye, fingers wrapped around the handle and thumb on top, wrist visible, other hand relaxed at side with natural fingers, leaning forward, focused detective expression","upper"],
+["stern","엄격","arms folded across chest, forearms crossed, both hands clearly visible with fingers resting on the opposite upper arms, fingers separated and natural, stern serious look, eyebrows furrowed, slight pout","upper"],
+["sweat","당황","flustered, sweat drop on temple, one hand raised in front defensively with open palm facing forward, fingers spread and separated, wrist visible, other hand relaxed at side with natural fingers, nervous awkward smile","upper"],
+["comfort","격려","gentle smile, kind expression, open eyes, looking at viewer, leaning forward, one arm reaching toward viewer, open hand held palm down with fingers together and relaxed, wrist visible, patting head gesture, other hand relaxed at side with natural fingers","cowboy"],
+["confident","자신감","one hand on hip with fingers visible and thumb behind, other hand in a loose clenched fist at side, wrists visible, confident proud smile, chest slightly forward","cowboy"],
+["ponder","숙고","looking up thoughtfully, one hand near the chin with fingers curled loosely and index finger touching the chin, wrist visible, other arm relaxed at side with natural fingers, eyes up and away, contemplative expression","upper"],
+["fight","파이팅","both hands clearly visible clenched into fists in front of chest, fingers curled with thumbs wrapped over the fingers, wrists visible, cheering expression, determined smile, energetic","upper"],
+["study","공부","sitting at a desk, one hand holding a pencil with thumb and index finger pinching it, writing in notebook, other hand pressing the notebook flat with fingers spread, wrists visible, focused expression, side or three-quarter view","upper"],
+["peek","빼꼼","peeking out from behind a wall edge, only half of body visible, one hand resting on the wall edge with fingers visible and separated, shy smile, eyes toward viewer","upper"],
+["celebrate","축하","both arms raised in joy, both hands clearly visible with open palms and fingers spread, wrists visible, confetti falling, big open smile, eyes closed in happiness","cowboy"],
+["trophy","트로피","both hands clearly visible holding a golden trophy up, one hand gripping the base and the other hand holding the stem, fingers wrapped around the trophy, wrists visible, beaming proud smile","cowboy"],
+["graduate","졸업","wearing a graduation cap, one hand holding a rolled diploma with fingers wrapped around it and thumb visible, other hand relaxed at side with natural fingers, wrists visible, proud smile, slight bow of head","cowboy"],
 ];
 const $ = id => document.getElementById(id);
 const newId = () => "c" + Math.random().toString(36).slice(2, 9);
@@ -132,7 +136,7 @@ function loadState(){
 }
 function persist(){ try{ localStorage.setItem(LS2, JSON.stringify(S)); }catch(_){} }
 function saveState(){
-  S.cfg = {unet:$("unet").value, lora:$("lora").value, artist:$("artist").value, neg:$("neg").value, ls:$("ls").value, q:$("q").value, up:$("up").checked};
+  S.cfg = {unet:$("unet").value, lora:$("lora").value, artist:$("artist").value, neg:$("neg").value, ls:$("ls").value, q:$("q").value, up:$("up").checked, frame2:$("frame").value};
   const ch = cur(); if(ch){ ch.name = safeId($("name").value, ch.name); ch.tags = $("tags").value; }
   persist();
 }
@@ -159,7 +163,7 @@ const pick = (list, re) => list.find(n => re.test(n)) || list[0];
 
 async function init(){
   const c = S.cfg;
-  $("neg").value = c.neg || NEG; $("artist").value = c.artist; $("ls").value = c.ls; $("q").value = c.q; $("up").checked = !!c.up;
+  $("neg").value = c.neg || NEG; $("artist").value = c.artist; $("ls").value = c.ls; $("q").value = c.q; $("up").checked = !!c.up; $("frame").value = (c.frame2 === "auto" || FRAMES[c.frame2]) ? c.frame2 : "auto";
   try{
     info.unets = (await jget("/object_info/UNETLoader")).UNETLoader.input.required.unet_name[0];
     info.loras = (await jget("/object_info/LoraLoaderModelOnly")).LoraLoaderModelOnly.input.required.lora_name[0];
@@ -171,7 +175,7 @@ async function init(){
   fill($("unet"), info.unets, c.unet, /turbo/i);
   fill($("lora"), info.loras, c.lora, /sparklin/i);
   if(!info.rtx){ $("up").disabled = true; $("up").parentElement.style.opacity = .5; }
-  ["name","tags","artist","neg","unet","lora","ls","q","up"].forEach(i => {
+  ["name","tags","artist","neg","unet","lora","ls","q","up","frame"].forEach(i => {
     $(i).addEventListener("change", () => { saveState(); if(i === "name") $("name").value = cur().name; renderTabs(); });
     $(i).addEventListener("input", () => { showFull(); refreshOv(); });
   });
@@ -209,7 +213,7 @@ const safeId = (n, fb) => (String(n || "").toLowerCase().replace(/[^a-z0-9_-]/g,
 function negCommon(){ return ($("neg").value || "").split(NL).join(" ").replace(/ +/g, " ").trim() || NEG; }
 function resetNeg(){ $("neg").value = NEG; saveState(); showFull(); refreshOv(); }
 function composed(ch, pose, tags){
-  return dedupeTags(["solo, 1girl", $("artist").value, tags === undefined ? ch.tags : tags, poseText(ch, pose), STYLE].map(s => s.trim()).filter(Boolean).join(", "));
+  return dedupeTags(["solo, 1girl", $("artist").value, tags === undefined ? ch.tags : tags, poseText(ch, pose), styleText(pose)].map(s => s.trim()).filter(Boolean).join(", "));
 }
 function fullPrompt(ch, pose, tags){
   const o = (ch.ov || {})[pose[0]] || {};

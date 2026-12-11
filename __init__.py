@@ -423,10 +423,10 @@ def _merge_new_defaults(user: dict, default: dict) -> bool:
             changed = True
             continue
         have = {b.get("id") for b in uc.setdefault("blocks", [])}
-        for b in dc.get("blocks", []):
-            if b.get("id") in have or b.get("id") in seeded:
-                continue
-            uc["blocks"].append(dict(b))
+        fresh = [dict(b) for b in dc.get("blocks", []) if b.get("id") not in have and b.get("id") not in seeded]
+        if fresh:
+            # 이번에 새로 들어온 예시는 카테고리 맨 위에 (기본 파일에 적힌 순서 그대로)
+            uc["blocks"][:0] = fresh
             changed = True
         if uc.get("name") != dc.get("name") and base(uc.get("name")) == base(dc.get("name")):
             uc["name"] = dc.get("name")   # 예: "자세 (170)" -> "자세"
