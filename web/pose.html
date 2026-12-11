@@ -42,6 +42,7 @@ details{margin-bottom:8px}summary{color:var(--mu);cursor:pointer;padding:4px 0}
 <div id="tabs"></div>
 <header>
  <div class="row">
+  <select id="chbg" title="이 캐릭터의 배경색 (위 설정이 '캐릭터별 색'일 때 사용)"></select>
   <input class="nm" id="name" type="text" placeholder="캐릭터 id (영문 소문자, 폴더·파일명용)">
   <input class="full" id="tags" type="text" placeholder="캐릭터 태그 (예: w (arknights), arknights, white hair, short hair, horns, red eyes)" style="flex:1 1 220px">
   <button class="sub" onclick="delChar()">이 탭 삭제</button>
@@ -49,7 +50,7 @@ details{margin-bottom:8px}summary{color:var(--mu);cursor:pointer;padding:4px 0}
  <div class="row" style="display:block"><div class="st" style="margin-bottom:2px">모델에 전달되는 전체 프롬프트</div><div class="pt" id="fullp" style="max-height:160px"></div></div>
  <details><summary>모델 · 로라 · 옵션 (모든 탭 공통)</summary>
   <div class="row"><select id="unet"></select><select id="lora"></select></div>
-  <div class="row"><select id="bg"><option value="white">배경: 흰색 (기본)</option><option value="magenta">배경: 마젠타 #FF00FF (투명 추출용)</option></select></div>
+  <div class="row"><select id="bg"><option value="white">배경: 흰색 (기본)</option><option value="char">배경: 캐릭터별 색 (투명 추출용)</option></select></div>
   <div class="row"><select id="frame"><option value="auto">구도: 포즈별 자동 (추천)</option><option value="cowboy">구도: 전부 카우보이샷 (머리~허벅지)</option><option value="upper">구도: 전부 상반신 (머리~허리)</option><option value="full">구도: 전부 전신 (다리까지)</option></select></div>
   <div class="row"><input class="full" id="artist" type="text" placeholder="작가 태그"></div>
   <div class="row" style="display:block"><div class="st" style="margin-bottom:2px">공통 네거티브 (모든 탭·모든 포즈, 포즈별 수정이 있으면 그게 우선)</div><textarea id="neg" style="width:100%;min-height:90px;background:#0e1014;color:#e6e8ee;border:1px solid #2a2f3a;border-radius:6px;padding:6px;font:13px system-ui,sans-serif;box-sizing:border-box;resize:vertical"></textarea><button class="sub" onclick="resetNeg()">네거티브 기본값</button></div>
@@ -80,9 +81,20 @@ const NL = String.fromCharCode(10);
 const STYLE_BASE = "anime style, clean line art, soft cel shading, detailed face, centered, single illustration, @BG@, simple background, no text, no watermark, even soft lighting, character as a teacher";
 const FRAMES = {full:"full body, standing, full figure visible with margin", cowboy:"cowboy shot, head to thighs, hands in frame, hands clearly visible", upper:"upper body, head to waist, close-up framing, hands in frame, hands clearly visible"};
 const frameKey = pose => { const v = $("frame") && $("frame").value; if(FRAMES[v]) return v; return (pose && FRAMES[pose[3]]) ? pose[3] : "cowboy"; };
-const BGS = {white:"plain solid white background", magenta:"plain solid flat magenta background, solid #FF00FF background, no gradient, no shadow on background"};
-const bgKey = () => { const v = $("bg") && $("bg").value; return BGS[v] ? v : "white"; };
-const styleText = pose => FRAMES[frameKey(pose)] + ", " + STYLE_BASE.replace("@BG@", BGS[bgKey()]);
+const BGC = {
+  green:["초록 #00FF00","green","00FF00"], cyan:["하늘 #00FFFF","cyan","00FFFF"], blue:["파랑 #0000FF","blue","0000FF"],
+  yellow:["노랑 #FFFF00","yellow","FFFF00"], magenta:["마젠타 #FF00FF","magenta","FF00FF"], orange:["주황 #FF8000","orange","FF8000"],
+  purple:["보라 #8000FF","purple","8000FF"], lime:["연두 #80FF00","lime green","80FF00"]
+};
+const BGC_BY_NAME = {chisa:"green", camellya:"cyan", changli:"blue", carlotta:"yellow", jinhsi:"magenta", shorekeeper:"orange"};
+function bgcOf(ch){
+  if(ch && BGC[ch.bgc]) return ch.bgc;
+  if(ch && BGC[BGC_BY_NAME[ch.name]]) return BGC_BY_NAME[ch.name];
+  const used = new Set((S && S.chars || []).filter(c => c !== ch).map(c => BGC[c.bgc] ? c.bgc : BGC_BY_NAME[c.name]));
+  return Object.keys(BGC).find(k => !used.has(k)) || "green";
+}
+const bgPhrase = ch => { const v = $("bg") && $("bg").value; if(v !== "char" && v !== "magenta") return "plain solid white background"; const c = BGC[bgcOf(ch)]; return "plain solid flat " + c[1] + " background, solid #" + c[2] + " background, no gradient, no shadow on background"; };
+const styleText = (pose, ch) => FRAMES[frameKey(pose)] + ", " + STYLE_BASE.replace("@BG@", bgPhrase(ch));
 const NEG = "multiple views, split screen, comic, collage, duplicate, extra fingers, fewer fingers, fused fingers, missing fingers, mutated hands, bad hands, cropped, blurry, text, watermark, background, multiple characters, different outfit, inconsistent face";
 const POSES = [
 ["greet","인사","one arm raised waving, open palm facing viewer with fingers spread and thumb clear, wrist visible, other arm relaxed at side with natural relaxed fingers, warm friendly smile, eyes open, slightly tilted head","cowboy"],
@@ -94,7 +106,7 @@ const POSES = [
 ["pointer","지시봉","one hand gripping a long teacher's pointer stick with fingers wrapped around the handle, thumb visible, stick pointing toward the side, other hand relaxed at side with natural fingers, wrists visible, explaining pose, composed smile","cowboy"],
 ["finger","한 가지","one hand raised near the face, only the index finger extended upward, other fingers curled, thumb tucked, wrist visible, other hand relaxed at side with natural fingers, explaining gently, soft smile","upper"],
 ["palms","손바닥","both hands clearly visible at waist height, both palms open facing up, fingers separated and slightly curved, thumbs clear, wrists visible, sleeves not covering the hands, presenting gesture, friendly encouraging smile","cowboy"],
-["book","책","both hands clearly visible holding an open book, left hand supporting the bottom of the book with fingers underneath, right hand holding the edge of the page with thumb on top, wrists visible, looking down at the book then slightly toward viewer, calm reading expression","cowboy"],
+["book","책","both hands clearly visible holding an open book, left hand supporting the bottom of the book with fingers underneath, right hand holding the edge of the page with thumb on top, wrists visible, looking down at the book, calm reading expression","cowboy"],
 ["glasses","안경","one hand raised to the face, thumb and index finger pinching the frame of the glasses at the temple, other fingers slightly curled, wrist visible, other hand relaxed at side with natural fingers, sharp attentive eyes, slightly smug smile, careful look","upper"],
 ["two","두 가지","one hand raised beside the face making a V sign, index and middle fingers extended and separated, ring finger and pinky curled, thumb holding them down, palm facing viewer, wrist visible, other hand relaxed at side with natural fingers, explaining expression, small smile","upper"],
 ["clock","시계","one arm extended pointing at a wall clock beside her with index finger extended, other fingers curled, wrist visible, other hand resting on hip with fingers visible and thumb behind, looking at clock, time-check expression","cowboy"],
@@ -140,7 +152,7 @@ function loadState(){
 function persist(){ try{ localStorage.setItem(LS2, JSON.stringify(S)); }catch(_){} }
 function saveState(){
   S.cfg = {unet:$("unet").value, lora:$("lora").value, artist:$("artist").value, neg:$("neg").value, ls:$("ls").value, q:$("q").value, up:$("up").checked, frame2:$("frame").value, bg2:$("bg").value};
-  const ch = cur(); if(ch){ ch.name = safeId($("name").value, ch.name); ch.tags = $("tags").value; }
+  const ch = cur(); if(ch){ ch.name = safeId($("name").value, ch.name); ch.tags = $("tags").value; if($("chbg").value) ch.bgc = $("chbg").value; }
   persist();
 }
 const cur = () => S.chars.find(c => c.id === S.active);
@@ -166,7 +178,7 @@ const pick = (list, re) => list.find(n => re.test(n)) || list[0];
 
 async function init(){
   const c = S.cfg;
-  $("neg").value = c.neg || NEG; $("artist").value = c.artist; $("ls").value = c.ls; $("q").value = c.q; $("up").checked = !!c.up; $("frame").value = (c.frame2 === "auto" || FRAMES[c.frame2]) ? c.frame2 : "auto"; $("bg").value = BGS[c.bg2] ? c.bg2 : "white";
+  $("neg").value = c.neg || NEG; $("artist").value = c.artist; $("ls").value = c.ls; $("q").value = c.q; $("up").checked = !!c.up; $("frame").value = (c.frame2 === "auto" || FRAMES[c.frame2]) ? c.frame2 : "auto"; $("bg").value = (c.bg2 === "char" || c.bg2 === "magenta") ? "char" : "white";
   try{
     info.unets = (await jget("/object_info/UNETLoader")).UNETLoader.input.required.unet_name[0];
     info.loras = (await jget("/object_info/LoraLoaderModelOnly")).LoraLoaderModelOnly.input.required.lora_name[0];
@@ -178,7 +190,7 @@ async function init(){
   fill($("unet"), info.unets, c.unet, /turbo/i);
   fill($("lora"), info.loras, c.lora, /sparklin/i);
   if(!info.rtx){ $("up").disabled = true; $("up").parentElement.style.opacity = .5; }
-  ["name","tags","artist","neg","unet","lora","ls","q","up","frame","bg"].forEach(i => {
+  ["name","tags","artist","neg","unet","lora","ls","q","up","frame","bg","chbg"].forEach(i => {
     $(i).addEventListener("change", () => { saveState(); if(i === "name") $("name").value = cur().name; renderTabs(); });
     $(i).addEventListener("input", () => { showFull(); refreshOv(); });
   });
@@ -208,6 +220,7 @@ function delChar(){
 function renderAll(){
   const ch = cur();
   $("name").value = ch.name; $("tags").value = ch.tags;
+  $("chbg").innerHTML = Object.keys(BGC).map(k => `<option value="${k}">${BGC[k][0]}</option>`).join(""); $("chbg").value = bgcOf(ch);
   renderTabs(); buildGrid(); showFull();
 }
 
@@ -216,7 +229,7 @@ const safeId = (n, fb) => (String(n || "").toLowerCase().replace(/[^a-z0-9_-]/g,
 function negCommon(){ return ($("neg").value || "").split(NL).join(" ").replace(/ +/g, " ").trim() || NEG; }
 function resetNeg(){ $("neg").value = NEG; saveState(); showFull(); refreshOv(); }
 function composed(ch, pose, tags){
-  return dedupeTags(["solo, 1girl", $("artist").value, tags === undefined ? ch.tags : tags, poseText(ch, pose), styleText(pose)].map(s => s.trim()).filter(Boolean).join(", "));
+  return dedupeTags(["solo, 1girl", $("artist").value, tags === undefined ? ch.tags : tags, poseText(ch, pose), styleText(pose, ch)].map(s => s.trim()).filter(Boolean).join(", "));
 }
 function fullPrompt(ch, pose, tags){
   const o = (ch.ov || {})[pose[0]] || {};
@@ -523,19 +536,24 @@ function makeZip(files){
   e.setUint32(0, 0x06054b50, true); e.setUint16(8, files.length, true); e.setUint16(10, files.length, true); e.setUint32(12, cl, true); e.setUint32(16, off, true);
   return new Blob([...parts, ...cen, new Uint8Array(e.buffer)], {type:"application/zip"});
 }
+async function pmap(list, n, fn){
+  const out = new Array(list.length); let i = 0;
+  await Promise.all(Array.from({length:Math.min(n, list.length)}, async () => { while(i < list.length){ const k = i++; out[k] = await fn(list[k], k); } }));
+  return out;
+}
 async function downZip(){
   const ch = cur(), nm = safeId(ch.name);
   const ids = POSES.map(p => p[0]).filter(id => ch.st[id].url);
   if(!ids.length){ $("msg").textContent = "완료된 사진 없음"; return; }
-  const files = []; let miss = 0;
-  for(let i = 0; i < ids.length; i++){
-    $("msg").textContent = `zip 만드는 중 ${i + 1}/${ids.length}`;
-    const id = ids[i];
+  let done = 0, miss = 0;
+  const got = await pmap(ids, 8, async id => {
     try{
       const r = await fetch(ch.st[id].url); if(!r.ok) throw new Error(r.status);
-      files.push({name:`chars/${nm}/${id}.webp`, data:new Uint8Array(await r.arrayBuffer())});
-    }catch(_){ miss++; }
-  }
+      return {name:`chars/${nm}/${id}.webp`, data:new Uint8Array(await r.arrayBuffer())};
+    }catch(_){ miss++; return null; }
+    finally{ $("msg").textContent = `zip 만드는 중 ${++done}/${ids.length}`; }
+  });
+  const files = got.filter(Boolean);
   if(!files.length){ $("msg").textContent = "파일을 못 가져옴 (Ani에서 지워졌을 수 있어요)"; return; }
   const a = document.createElement("a"); a.href = URL.createObjectURL(makeZip(files)); a.download = nm + ".zip";
   document.body.appendChild(a); a.click(); a.remove();
@@ -549,14 +567,15 @@ async function downZipAll(){
     for(const p of POSES){ const s = ch.st[p[0]], path = `chars/${nm}/${p[0]}.webp`; if(s.url && !seen.has(path)){ seen.add(path); jobs.push({path, url:s.url}); } }
   }
   if(!jobs.length){ $("msg").textContent = "완료된 사진 없음"; return; }
-  const files = []; let miss = 0;
-  for(let i = 0; i < jobs.length; i++){
-    $("msg").textContent = `전체 zip 만드는 중 ${i + 1}/${jobs.length}`;
+  let done = 0, miss = 0;
+  const got = await pmap(jobs, 8, async j => {
     try{
-      const r = await fetch(jobs[i].url); if(!r.ok) throw new Error(r.status);
-      files.push({name:jobs[i].path, data:new Uint8Array(await r.arrayBuffer())});
-    }catch(_){ miss++; }
-  }
+      const r = await fetch(j.url); if(!r.ok) throw new Error(r.status);
+      return {name:j.path, data:new Uint8Array(await r.arrayBuffer())};
+    }catch(_){ miss++; return null; }
+    finally{ $("msg").textContent = `전체 zip 만드는 중 ${++done}/${jobs.length}`; }
+  });
+  const files = got.filter(Boolean);
   if(!files.length){ $("msg").textContent = "파일을 못 가져옴 (Ani에서 지워졌을 수 있어요)"; return; }
   const a = document.createElement("a"); a.href = URL.createObjectURL(makeZip(files)); a.download = "all_chars.zip";
   document.body.appendChild(a); a.click(); a.remove();
