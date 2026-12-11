@@ -87,11 +87,15 @@ const BGC = {
   purple:["보라 #8000FF","purple","8000FF"], lime:["연두 #80FF00","lime green","80FF00"]
 };
 const BGC_BY_NAME = {chisa:"green", camellya:"cyan", changli:"blue", carlotta:"yellow", jinhsi:"magenta", shorekeeper:"orange"};
+const BGC_AVOID = [[/pink|magenta|rose/i,["magenta","purple"]],[/blue|navy/i,["blue","cyan"]],[/cyan|aqua|teal|turquoise|light blue/i,["cyan","blue"]],[/green|emerald/i,["green","lime"]],[/yellow|blond|gold/i,["yellow","orange","lime"]],[/orange|brown/i,["orange"]],[/purple|violet|lavender/i,["purple","magenta","blue"]],[/red|crimson/i,["orange","magenta"]]];
 function bgcOf(ch){
-  if(ch && BGC[ch.bgc]) return ch.bgc;
-  if(ch && BGC[BGC_BY_NAME[ch.name]]) return BGC_BY_NAME[ch.name];
-  const used = new Set((S && S.chars || []).filter(c => c !== ch).map(c => BGC[c.bgc] ? c.bgc : BGC_BY_NAME[c.name]));
-  return Object.keys(BGC).find(k => !used.has(k)) || "green";
+  if(!ch) return "green";
+  if(ch.bgcManual && BGC[ch.bgc]) return ch.bgc;
+  if(BGC[BGC_BY_NAME[ch.name]]) return BGC_BY_NAME[ch.name];
+  const bad = new Set(); BGC_AVOID.forEach(([re, ks]) => { if(re.test(ch.tags || "")) ks.forEach(k => bad.add(k)); });
+  const used = new Set((S && S.chars || []).filter(c => c !== ch).map(c => (c.bgcManual && BGC[c.bgc]) ? c.bgc : BGC_BY_NAME[c.name]).filter(Boolean));
+  const ks = Object.keys(BGC);
+  return ks.find(k => !bad.has(k) && !used.has(k)) || ks.find(k => !bad.has(k)) || "green";
 }
 const bgPhrase = ch => { const v = $("bg") && $("bg").value; if(v !== "char" && v !== "magenta") return "plain solid white background"; const c = BGC[bgcOf(ch)]; return "plain solid flat " + c[1] + " background, solid #" + c[2] + " background, no gradient, no shadow on background"; };
 const styleText = (pose, ch) => FRAMES[frameKey(pose)] + ", " + STYLE_BASE.replace("@BG@", bgPhrase(ch));
@@ -151,8 +155,8 @@ function loadState(){
 }
 function persist(){ try{ localStorage.setItem(LS2, JSON.stringify(S)); }catch(_){} }
 function saveState(){
-  S.cfg = {unet:$("unet").value, lora:$("lora").value, artist:$("artist").value, neg:$("neg").value, ls:$("ls").value, q:$("q").value, up:$("up").checked, frame2:$("frame").value, bg2:$("bg").value};
-  const ch = cur(); if(ch){ ch.name = safeId($("name").value, ch.name); ch.tags = $("tags").value; if($("chbg").value) ch.bgc = $("chbg").value; }
+  S.cfg = {unet:$("unet").value, lora:$("lora").value, artist:$("artist").value, neg:$("neg").value, ls:$("ls").value, q:$("q").value, up:$("up").checked, frame2:$("frame").value, bg3:$("bg").value};
+  const ch = cur(); if(ch){ ch.name = safeId($("name").value, ch.name); ch.tags = $("tags").value; if(ch.bgcManual && $("chbg").value) ch.bgc = $("chbg").value; }
   persist();
 }
 const cur = () => S.chars.find(c => c.id === S.active);
@@ -178,7 +182,7 @@ const pick = (list, re) => list.find(n => re.test(n)) || list[0];
 
 async function init(){
   const c = S.cfg;
-  $("neg").value = c.neg || NEG; $("artist").value = c.artist; $("ls").value = c.ls; $("q").value = c.q; $("up").checked = !!c.up; $("frame").value = (c.frame2 === "auto" || FRAMES[c.frame2]) ? c.frame2 : "auto"; $("bg").value = (c.bg2 === "char" || c.bg2 === "magenta") ? "char" : "white";
+  $("neg").value = c.neg || NEG; $("artist").value = c.artist; $("ls").value = c.ls; $("q").value = c.q; $("up").checked = !!c.up; $("frame").value = (c.frame2 === "auto" || FRAMES[c.frame2]) ? c.frame2 : "auto"; $("bg").value = c.bg3 === "white" ? "white" : "char";
   try{
     info.unets = (await jget("/object_info/UNETLoader")).UNETLoader.input.required.unet_name[0];
     info.loras = (await jget("/object_info/LoraLoaderModelOnly")).LoraLoaderModelOnly.input.required.lora_name[0];
@@ -191,7 +195,7 @@ async function init(){
   fill($("lora"), info.loras, c.lora, /sparklin/i);
   if(!info.rtx){ $("up").disabled = true; $("up").parentElement.style.opacity = .5; }
   ["name","tags","artist","neg","unet","lora","ls","q","up","frame","bg","chbg"].forEach(i => {
-    $(i).addEventListener("change", () => { saveState(); if(i === "name") $("name").value = cur().name; renderTabs(); });
+    $(i).addEventListener("change", () => { if(i === "chbg") cur().bgcManual = true; saveState(); if(i === "name") $("name").value = cur().name; if(i === "name" || i === "tags") $("chbg").value = bgcOf(cur()); renderTabs(); });
     $(i).addEventListener("input", () => { showFull(); refreshOv(); });
   });
   renderAll();
