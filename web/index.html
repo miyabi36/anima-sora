@@ -910,6 +910,9 @@ monochrome, greyscale, sepia, comic, western comics, (anime screenshot:0.65), cg
           </div>
         </label>
         <label class="field"><span>외부인이 쓰는 모델</span><select id="guestModel" onchange="guestAdminSave({ model: this.value })"></select></label>
+        <div class="field"><span>외부인에게 허용할 LoRA (체크한 것만 보이고 쓸 수 있음)</span>
+          <div id="guestLoras" style="max-height:180px;overflow:auto;display:flex;flex-direction:column;gap:4px;padding:6px;border:1px solid var(--border);border-radius:8px"></div>
+        </div>
         <label class="field"><span>1명당 하루 한도 (장, 한국 시간 0시 초기화)</span>
           <div style="display:flex;gap:6px">
             <input type="number" id="guestLimit" min="1" max="1000" style="flex:1" />
@@ -4066,8 +4069,21 @@ function guestAdminRender(d) {
   const auto = `자동 (turbo 우선)${d.model ? "" : " · 지금: " + (d.model_effective || "없음")}`;
   sel.innerHTML = `<option value="">${escapeHtml(auto)}</option>` + (d.models || []).map(m => `<option value="${escapeHtml(m)}">${escapeHtml(m)}</option>`).join("");
   sel.value = d.model || "";
+  guestLorasRender(d);
   document.getElementById("guestToday").textContent = `오늘 외부인 ${d.today?.guests || 0}명 · ${d.today?.images || 0}장 생성`;
   document.getElementById("guestLocked").textContent = `비밀번호 ${d.max_fails || 5}번 틀려 오늘 잠긴 IP ${d.locked || 0}곳`;
+}
+function guestLorasRender(d) {
+  const box = document.getElementById("guestLoras"); if (!box) return;
+  const on = new Set(d.loras || []), all = d.loras_all || [];
+  box.textContent = all.length ? "" : "설치된 LoRA가 없습니다";
+  for (const name of all) {
+    const l = document.createElement("label"); l.style.cssText = "display:flex;gap:6px;align-items:center;font-size:12px;word-break:break-all";
+    const c = document.createElement("input"); c.type = "checkbox"; c.value = name; c.checked = on.has(name);
+    c.onchange = () => guestAdminSave({ loras: [...box.querySelectorAll("input:checked")].map(x => x.value) });
+    const t = document.createElement("span"); t.textContent = name.replace(/\.(safetensors|pt|ckpt)$/i, "");
+    l.append(c, t); box.append(l);
+  }
 }
 async function guestAdminLoad() {
   try { guestAdminRender(await (await fetch(apiUrl("/mobile_api/guest/admin"), { cache: "no-store" })).json()); }

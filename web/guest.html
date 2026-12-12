@@ -61,6 +61,10 @@
   .mc-row .mc-x{flex:none;padding:6px 9px;border-radius:8px;border:1px solid var(--border,#3a3a44);background:transparent;color:var(--danger,#e66);cursor:pointer;font-size:14px}
   .mc-hint{font-size:11px;color:var(--muted,#999)}
   .mc-hint code{font-size:11px}
+  .lr-row{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px}
+  .lr-row label{display:flex;gap:6px;align-items:center;font-size:13px;word-break:break-all;min-width:0}
+  .lr-row input[type=number]{width:70px;flex:none;padding:6px;border-radius:8px;border:1px solid var(--border);background:var(--surface-2);color:var(--text)}
+  .lr-hint{font-size:11px;color:var(--muted);margin:-2px 0 8px;word-break:break-all}
   .ex { background:var(--surface); border:1px solid var(--border); border-radius:12px; padding:10px; }
   .ex-cats, .ex-blocks { display:flex; gap:6px; overflow-x:auto; padding-bottom:2px; scrollbar-width:none; }
   .ex-blocks { flex-wrap:wrap; overflow:visible; max-height:168px; overflow-y:auto; margin-top:8px; }
@@ -107,6 +111,11 @@ multiple views, letterboxed, thick borders, close up, distorted perspective,
 monochrome, greyscale, sepia, comic, western comics, (anime screenshot:0.65), cgi, overly rendered, high contrast, glossy, shiny skin, shiny clothes, oiled, </textarea>
   </div>
   <div class="info" id="info">설정 불러오는 중…<br>처음 생성할 때는 모델을 불러오느라 1~2분 더 걸릴 수 있어요. 그다음부터는 빨라져요.</div>
+  <div class="mc-box" id="loraBox" style="display:none">
+    <div class="mc-head"><span>LoRA</span></div>
+    <div id="loraRows"></div>
+    <div class="mc-hint">체크하면 적용돼요. 숫자는 강도(0~1.5)예요. 필요한 태그는 자동으로 붙어요.</div>
+  </div>
   <details class="params" id="params"><summary>생성 설정 (비율·Seed·Steps·CFG·Sampler)</summary>
     <div class="rp-title">비율</div><div class="rp-orient" id="rpOrient"></div><div class="rp-grid" id="rpGrid"></div>
     <div class="pgrid">
@@ -221,6 +230,36 @@ function relogin(msg) {
   const a = document.createElement("a"); a.href = "/"; a.textContent = "로그인 화면으로"; a.style.color = "#4c82fb";
   $("status").append(t, a); $("status").classList.add("err");
 }
+// ---- LoRA (주인이 허용한 것만) ----
+const LKEY = "anima_guest_loras_v1";
+let loraSel = {};
+try { loraSel = JSON.parse(localStorage.getItem(LKEY) || "{}") || {}; } catch (_) {}
+function saveLoraSel() { try { localStorage.setItem(LKEY, JSON.stringify(loraSel)); } catch (_) {} }
+function pickedLoras() {
+  const ok = new Set(((GS && GS.limits.loras) || []).map(x => x.name));
+  return Object.entries(loraSel).filter(([n]) => ok.has(n)).map(([name, strength]) => ({ name, strength }));
+}
+function setupLoras() {
+  const list = (GS && GS.limits.loras) || [], max = (GS && GS.limits.max_loras) || 4;
+  $("loraBox").style.display = list.length ? "" : "none";
+  const ok = new Set(list.map(x => x.name));
+  for (const n of Object.keys(loraSel)) if (!ok.has(n)) delete loraSel[n];
+  const box = $("loraRows"); box.textContent = "";
+  for (const it of list) {
+    const row = document.createElement("div"); row.className = "lr-row";
+    const l = document.createElement("label"), c = document.createElement("input"), t = document.createElement("span");
+    c.type = "checkbox"; c.checked = it.name in loraSel; t.textContent = it.label; l.append(c, t);
+    const s = document.createElement("input"); s.type = "number"; s.min = 0; s.max = 1.5; s.step = 0.05; s.value = loraSel[it.name] ?? 1; s.title = "강도";
+    c.onchange = () => {
+      if (c.checked && Object.keys(loraSel).length >= max) { c.checked = false; toast(`LoRA 는 ${max}개까지 고를 수 있어요`); return; }
+      if (c.checked) loraSel[it.name] = +s.value; else delete loraSel[it.name];
+      saveLoraSel();
+    };
+    s.onchange = () => { s.value = Math.min(1.5, Math.max(0, +s.value || 0)); if (it.name in loraSel) { loraSel[it.name] = +s.value; saveLoraSel(); } };
+    row.append(l, s); box.append(row);
+    if (it.pick.length) { const h = document.createElement("div"); h.className = "lr-hint"; h.textContent = `트리거(하나만 골라 프롬프트에 넣어요): ${it.pick.join(", ")}`; box.append(h); }
+  }
+}
 async function loadQuota() {
   try {
     const r = await fetch("./mobile_api/guest/quota", { cache: "no-store" });
@@ -228,7 +267,7 @@ async function loadQuota() {
     if (r.status === 401) { relogin(q.error); return; }
     showQuota(q.left, q.limit);
     const g = q.settings;
-    if (g) { GS = g; setupParams(); }
+    if (g) { GS = g; setupParams(); setupLoras(); }
   } catch (_) {}
 }
 // ---- 생성 설정 (서버가 준 한도 안에서만) ----
@@ -336,7 +375,7 @@ async function generate() {
   $("gen").disabled = true; setStatus("요청 보내는 중…");
   let job;
   try {
-    const r = await fetch("./mobile_api/guest/generate", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ positive, negative, ...(P || {}) }) });
+    const r = await fetch("./mobile_api/guest/generate", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ positive, negative, ...(P || {}), loras: pickedLoras() }) });
     job = await r.json().catch(() => ({}));
     if (r.status === 401) { relogin(job.error); return; }
     if (job.left != null) showQuota(job.left, job.limit);

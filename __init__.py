@@ -3398,6 +3398,64 @@ except Exception as _exc:
     print(f"[AnimaMobileUI] guest live preview hook failed: {_exc}")
 
 
+# ---------- 외부인용 LoRA (주인이 허용한 것만) ----------
+_GUEST_MAX_LORAS = 4
+_GUEST_LORA_TRIGGERS = {          # web/index.html 의 LORA_TRIGGERS 와 같게 유지
+    "sparklinwatranima.safetensors": ["@5p4rkl", "no pupils", "colored eyelashes"],
+    "shion-step00000600.safetensors": ["@shionstyle"],
+    "nnago123_v3.safetensors": ["@nnago123"],
+    "lora custom 1231.safetensors": ["@custom1231"],
+    "kieed_v9_step6000.safetensors": ["@kieed"],
+}
+_GUEST_LORA_PICK_ONE = {
+    "anima_sn0va_mix_sharp.safetensors": ["@my8t", "@m4me", "@p0t7s", "@4rkj4ck", "@p4t1s1y", "@fr8t", "@k1m2b"],
+}
+
+
+def _guest_installed_loras() -> list:
+    try:
+        return list(folder_paths.get_filename_list("loras"))
+    except Exception:
+        return []
+
+
+def _guest_allowed_loras() -> list:
+    have = set(_guest_installed_loras())
+    return [n for n in (_guest_settings().get("loras") or []) if n in have]
+
+
+def _guest_lora_info(name: str) -> dict:
+    orig = re.split(r"[\\/]", name)[-1]
+    stem = re.sub(r"\.(safetensors|pt|ckpt)$", "", orig, flags=re.I)
+    tags = _GUEST_LORA_TRIGGERS.get(orig.lower()) or ([stem] if orig.startswith("@") else [])
+    return {"name": name, "label": stem, "tags": tags, "pick": _GUEST_LORA_PICK_ONE.get(orig.lower(), [])}
+
+
+def _guest_parse_loras(raw) -> tuple[list, str]:
+    if not raw:
+        return [], ""
+    if not isinstance(raw, list) or len(raw) > _GUEST_MAX_LORAS:
+        return [], f"LoRA 는 {_GUEST_MAX_LORAS}개까지 고를 수 있어요"
+    allowed = set(_guest_allowed_loras())
+    out, seen = [], set()
+    for it in raw:
+        if not isinstance(it, dict):
+            return [], "LoRA 형식이 잘못됐어요"
+        name = it.get("name")
+        if not isinstance(name, str) or name not in allowed:
+            return [], "허용되지 않은 LoRA 예요. 새로고침 후 다시 골라 주세요"
+        try:
+            st = float(it.get("strength", 1.0))
+        except (TypeError, ValueError):
+            return [], "LoRA 강도는 숫자로 넣어 주세요"
+        if not 0.0 <= st <= 1.5:
+            return [], "LoRA 강도는 0~1.5 사이로 넣어 주세요"
+        if name not in seen and st > 0:
+            seen.add(name)
+            out.append((name, round(st, 2)))
+    return out, ""
+
+
 def _guest_gen_settings() -> dict:
     unet = _guest_model()
     turbo = bool(unet and re.search(r"turbo", unet, re.I))
@@ -3410,6 +3468,8 @@ def _guest_gen_settings() -> dict:
         "cfg": [1.0, 2.0] if turbo else [3.0, 7.0],
         "samplers": [x for x in _GUEST_SAMPLERS if x in samplers] or [sampler],
         "schedulers": [x for x in _GUEST_SCHEDULERS if x in schedulers] or ["simple"],
+        "loras": [_guest_lora_info(n) for n in _guest_allowed_loras()],
+        "max_loras": _GUEST_MAX_LORAS,
     }
     return {"model": unet, "turbo": turbo, "steps": steps, "cfg": cfg, "sampler": sampler, "scheduler": "simple",
             "ratio": "9:16", "orient": "v", "width": w, "height": h, "limits": lim}
@@ -3451,6 +3511,9 @@ def _guest_apply_params(g: dict, body: dict) -> tuple[dict, str]:
     except (TypeError, ValueError):
         return g, "Seed 는 숫자로 넣어 주세요 (-1 은 무작위)"
     out["seed"] = sd if 0 <= sd < 2**48 else -1
+    out["loras"], err = _guest_parse_loras(body.get("loras"))
+    if err:
+        return g, err
     return out, ""
 
 
@@ -3465,6 +3528,7 @@ async def guest_admin_get(request: web.Request) -> web.Response:
     return web.json_response({
         "enabled": bool(s.get("enabled")), "password": s["password"], "model": s.get("model") or "",
         "model_effective": _guest_model(), "models": _guest_models(), "limit": _guest_limit(),
+        "loras": _guest_allowed_loras(), "loras_all": _guest_installed_loras(),
         "today": {"guests": len([v for v in used.values() if v > 0]), "images": sum(used.values())},
         "locked": len([k for k, v in fails.items() if v >= _GUEST_MAX_FAILS]), "max_fails": _GUEST_MAX_FAILS,
     })
@@ -3484,6 +3548,12 @@ async def guest_admin_set(request: web.Request) -> web.Response:
         if m and m not in _guest_models():
             return web.json_response({"error": "설치되지 않은 모델입니다"}, status=400)
         s["model"] = m
+    if "loras" in body:
+        want = body["loras"]
+        have = set(_guest_installed_loras())
+        if not isinstance(want, list) or any(not isinstance(n, str) or n not in have for n in want):
+            return web.json_response({"error": "설치되지 않은 LoRA 가 있어요"}, status=400)
+        s["loras"] = list(dict.fromkeys(want))
     if "limit" in body:
         try:
             s["limit"] = max(1, min(1000, int(body["limit"])))
@@ -3638,6 +3708,16 @@ async def guest_generate(request: web.Request) -> web.Response:
         "14": {"class_type": "VAEDecode", "inputs": {"samples": ["29", 0], "vae": ["3", 0]}},
         "90": {"class_type": "PreviewImage", "inputs": {"images": ["14", 0]}},
     }
+    model_ref = ["1", 0]
+    for i, (lname, strength) in enumerate(g.get("loras") or []):
+        lid = str(40 + i)
+        wf[lid] = {"class_type": "LoraLoaderModelOnly", "inputs": {"model": model_ref, "lora_name": lname, "strength_model": strength}}
+        model_ref = [lid, 0]
+        for tag in _guest_lora_info(lname)["tags"]:
+            if tag.lower() not in pos.lower():
+                pos = f"{pos}, {tag}"
+    wf["29"]["inputs"]["model"] = model_ref
+    wf["10"]["inputs"]["text"] = pos
     port = getattr(PromptServer.instance, "port", None) or 8188
     try:
         async with aiohttp.ClientSession() as sess:
