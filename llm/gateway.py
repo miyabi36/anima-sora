@@ -9,12 +9,27 @@ PORT = int(os.environ.get('GATE_PORT', 8090))
 MODEL_PORT = int(os.environ.get('MODEL_PORT', 8092))
 IDLE = int(os.environ.get('IDLE_SECONDS', 300))
 NEED_MIB = 30000
+MODELS = {   # id: (label shown on the page, model file, vision file)
+    'gemma': ('Gemma 4 26B', 'gemma-4-26b-a4b-heretic-trial-232-Q6_K.gguf',
+              'mmproj-gemma-4-26b-a4b-heretic-trial-232-bf16.gguf'),
+    'qwen': ('Qwen3.8 27B', 'RVN-Q6_K-multilingual.gguf', 'mmproj-Qwen3.8-27B-Q8_0.gguf'),
+}
+CHOICE = ROOT / 'model.txt'
 
 lock = threading.Lock()
 proc = None
 seen = time.monotonic()
 active = 0
 error = ''
+
+
+def installed():
+    return [k for k, (_, m, v) in MODELS.items() if (ROOT / 'models' / m).is_file() and (ROOT / 'models' / v).is_file()]
+
+
+current = CHOICE.read_text().strip() if CHOICE.exists() else 'gemma'
+if current not in installed():
+    current = (installed() or ['gemma'])[0]
 
 
 def command():
@@ -29,8 +44,8 @@ def command():
     libs = [str(bins)] + [str(p.parent) for p in (ROOT / 'bin').rglob('libcudart.so*')][:1]
     env = dict(os.environ, CUDA_VISIBLE_DEVICES=gpu, LD_LIBRARY_PATH=':'.join(libs))
     return [str(bins / 'llama-server'),
-            '-m', str(ROOT / 'models' / 'gemma-4-26b-a4b-heretic-trial-232-Q6_K.gguf'),
-            '--mmproj', str(ROOT / 'models' / 'mmproj-gemma-4-26b-a4b-heretic-trial-232-bf16.gguf'),
+            '-m', str(ROOT / 'models' / MODELS[current][1]),
+            '--mmproj', str(ROOT / 'models' / MODELS[current][2]),
             '-ngl', '999', '-c', '32768', '--parallel', '1',
             '--host', '127.0.0.1', '--port', str(MODEL_PORT),
             '--no-slots', '--log-disable', '--cache-ram', '0'], env
@@ -77,6 +92,25 @@ def stop():
         proc = None
 
 
+def info():
+    return {'state': state(), 'error': error, 'model': current,
+            'models': {k: MODELS[k][0] for k in installed() or [current]}}
+
+
+def switch(name):
+    """Only an explicit choice on the page changes the model, so two open tabs cannot fight over it."""
+    global current, error
+    if name == current:
+        return True
+    if active:
+        return False
+    stop()
+    current, error = name, ''
+    CHOICE.write_text(name)
+    start()
+    return True
+
+
 def reaper():
     while True:
         time.sleep(min(10, IDLE / 4))
@@ -99,7 +133,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path == '/status':           # monitoring only: does not count as a visitor
-            return self.reply(200, {'state': state()})
+            return self.reply(200, {'state': state(), 'model': current})
         if self.path.split('?')[0] in ('/', '/index.html'):
             return self.reply(200, (ROOT / 'web' / 'index.html').read_bytes(), 'text/html; charset=utf-8')
         self.reply(404, {})
@@ -110,7 +144,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
         body = self.rfile.read(int(self.headers.get('Content-Length') or 0))
         if self.path == '/ping':             # sent by every open page
             start()
-            return self.reply(200, {'state': state(), 'error': error})
+            return self.reply(200, info())
+        if self.path == '/switch':
+            name = body.decode('utf-8', 'replace')
+            if name not in installed():
+                return self.reply(404, {})
+            return self.reply(200 if switch(name) else 409, info())
         if self.path == '/extract':          # PDF bytes in, text out, through pipes only (nothing saved)
             r = subprocess.run(['pdftotext', '-layout', '-', '-'], input=body, capture_output=True, timeout=60)
             if r.returncode:

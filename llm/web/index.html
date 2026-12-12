@@ -8,7 +8,7 @@
 <meta name="theme-color" content="#f7f9f8" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#0f1716" media="(prefers-color-scheme: dark)">
 <link rel="icon" href="data:,">
-<title>Gemma 4 개인 채팅</title>
+<title>개인 채팅</title>
 <style>
 :root{
   color-scheme:light dark;
@@ -45,7 +45,8 @@ svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke
 
 header{border-bottom:1px solid var(--line)}
 header .col{display:flex;align-items:center;gap:12px;min-height:60px}
-h1{font-size:17px;font-weight:600;margin:0;line-height:1.3}
+#model{font:600 17px/1.3 var(--sans);color:var(--ink);background:var(--bg);border:0;border-radius:6px;padding:4px 0;cursor:pointer;max-width:100%}
+#model:disabled{opacity:.6;cursor:default}
 #state{margin:0;font-size:13px;color:var(--soft);line-height:1.3}
 #state[data-on="0"]{color:var(--danger)}
 .grow{flex:1;min-width:0}
@@ -106,7 +107,7 @@ footer{padding-block:4px max(12px,env(safe-area-inset-bottom))}
 <header>
   <div class="col">
     <div class="grow">
-      <h1>Gemma 4 26B</h1>
+      <select id="model" aria-label="모델 선택"><option>모델 확인 중</option></select>
       <p id="state" role="status">모델 확인 중</p>
     </div>
     <button id="clear" class="quiet" type="button">기록 삭제</button>
@@ -276,6 +277,7 @@ async function addFiles(list) {
 }
 function setBusy(controller) {
   busy = controller;
+  $('model').disabled = !!busy;
   $('i-send').toggleAttribute('hidden', !!busy);
   $('i-stop').toggleAttribute('hidden', !busy);
   $('send').setAttribute('aria-label', busy ? '중지' : '전송');
@@ -371,15 +373,41 @@ $('clear').onclick = () => {
 };
 
 // Every open page pings. The server starts the model on a ping and stops it after 5 minutes without one.
+function showModels(data) {
+  if (!data?.models) return;
+  if ($('model').dataset.ready !== '1') {
+    $('model').textContent = '';
+    for (const [id, label] of Object.entries(data.models)) $('model').add(new Option(label, id));
+    $('model').dataset.ready = '1';
+  }
+  $('model').value = data.model;
+}
+let switching = false;
+$('model').onchange = async () => {
+  switching = true; clearTimeout(timer);
+  $('model').disabled = true; model = 'starting';
+  $('state').textContent = '모델 바꾸는 중 (1분 안팎)'; refresh();
+  let refused = false;
+  try {
+    refused = (await fetch('switch', {method: 'POST', body: $('model').value, cache: 'no-store'})).status === 409;
+  } catch {}
+  switching = false;
+  $('model').disabled = false;
+  await ping();
+  if (refused) $('saved').textContent = '답변을 만드는 중이라 모델을 바꾸지 못함';
+};
 const LABEL = {on: '모델 켜짐', starting: '모델 켜는 중 (1분 안팎)', off: '모델 꺼져 있음', error: '모델을 켜지 못함'};
 let timer = 0;
 async function ping() {
   clearTimeout(timer);
+  if (switching) return;
   let data = null;
   try {
     const res = await fetch('ping', {method: 'POST', cache: 'no-store'});
     if (res.ok) data = await res.json();
   } catch {}
+  if (switching) return;
+  showModels(data);
   model = data ? data.state : 'down';
   $('state').dataset.on = data && !data.error ? '1' : '0';
   $('state').textContent = data ? data.error || LABEL[data.state] : '서버에 연결되지 않음';

@@ -2061,13 +2061,24 @@ def _run_sora_inference(img_bytes: bytes, threshold: float = 0.35) -> list[dict]
     return detections[:24]
 
 
-# ----- 로컬 Gemma (~/llm 의 gateway.py): 레퍼런스 태그 추출·캐릭터 조사를 API 키 없이 처리, /llm/ 채팅 화면 중계 -----
+# ----- 로컬 LLM (~/llm 의 gateway.py): 레퍼런스 태그 추출·캐릭터 조사를 API 키 없이 처리, /llm/ 채팅 화면 중계 -----
 LLM_DIR = Path.home() / "llm"
 LLM_URL = "http://127.0.0.1:8090"
 
 
+LLM_FILES = {"gemma": "gemma-4-26b-a4b-heretic-trial-232-Q6_K.gguf", "qwen": "RVN-Q6_K-multilingual.gguf"}
+
+
+def _local_models():
+    """설치가 끝난 모델 목록. 받는 중인 파일(mmproj 가 아직 없음)은 빼야 해서 mmproj 도 본다."""
+    if not (LLM_DIR / "gateway.py").is_file():
+        return []
+    return [k for k, f in LLM_FILES.items()
+            if (LLM_DIR / "models" / f).is_file() and any((LLM_DIR / "models").glob(f"mmproj-*{'gemma' if k == 'gemma' else 'Qwen'}*.gguf"))]
+
+
 def _local_llm_installed():
-    return (LLM_DIR / "gateway.py").is_file() and any((LLM_DIR / "models").glob("*.gguf"))
+    return bool(_local_models())
 
 
 def _llm_start_gateway():
@@ -2081,10 +2092,12 @@ def _llm_http(path, data, timeout):
         return json.loads(resp.read().decode("utf-8"))
 
 
-async def _local_llm(content):
-    """content = OpenAI 형식 메시지 내용. 모델이 아직 올라오는 중이면 {"status": "starting"}."""
+async def _local_llm(content, model):
+    """model = 화면에서 고른 값(local = Gemma, local-qwen = Qwen). content = OpenAI 형식 메시지 내용. 모델이 아직 올라오는 중이면 {"status": "starting"}."""
     if not _local_llm_installed():
         return web.json_response({"error": "이 서버에는 로컬 모델이 설치돼 있지 않습니다. (설치 스크립트에서 'Gemma 챗봇' 선택)"}, status=400)
+
+    want = "qwen" if model == "local-qwen" else "gemma"
 
     def _call():
         try:
@@ -2092,6 +2105,13 @@ async def _local_llm(content):
         except OSError:
             _llm_start_gateway()
             st = _llm_http("/ping", b"", 10)
+        if st.get("model", "gemma") != want:
+            try:
+                st = _llm_http("/switch", want.encode("ascii"), 40)
+            except urllib.error.HTTPError as e:
+                if e.code == 409:          # 다른 답변을 만드는 중: 끝날 때까지 기다린다
+                    return {"status": "starting"}
+                return {"error": "이 모델은 아직 설치돼 있지 않거나 채팅 게이트웨이가 옛 버전입니다."}
         if st.get("error"):
             return {"error": st["error"]}
         if st.get("state") != "on":
@@ -2120,7 +2140,7 @@ async def llm_page_redirect(request: web.Request) -> web.Response:
 @routes.route("*", "/llm/{tail:.*}")
 async def llm_proxy(request: web.Request) -> web.StreamResponse:
     tail = request.match_info["tail"]
-    if tail not in ("", "index.html", "status", "ping", "extract", "v1/chat/completions"):
+    if tail not in ("", "index.html", "status", "ping", "switch", "extract", "v1/chat/completions"):
         return web.Response(status=404)
     if not _local_llm_installed():
         return web.Response(status=404, text="local model is not installed")
@@ -2152,8 +2172,8 @@ async def gemini_character_lookup(request: web.Request) -> web.Response:
         api_key = (body.get("api_key") or "").strip()
         prompt = (body.get("prompt") or "").strip()
         model = (body.get("model") or "gemini-2.5-flash").strip()
-        if model == "local" and prompt:
-            return await _local_llm(prompt)
+        if model.startswith("local") and prompt:
+            return await _local_llm(prompt, model)
         if not api_key:
             return web.json_response({"error": "설정 탭에서 Google AI API 키를 먼저 입력하세요."}, status=400)
         if not prompt:
@@ -2584,7 +2604,7 @@ async def reference_extract_and_stage(request: web.Request) -> web.Response:
         Image.open(io.BytesIO(raw_bytes)).convert("RGB").save(in_dir / ref_name, format="PNG")
 
         tags_text = ""
-        if api_key or model == "local":
+        if api_key or model.startswith("local"):
             mime = "image/png"
             if "jpeg" in header or "jpg" in header:
                 mime = "image/jpeg"
@@ -2599,14 +2619,14 @@ async def reference_extract_and_stage(request: web.Request) -> web.Response:
                 f"Analyze this anime character image and output ONLY comma-separated Danbooru tags (use spaces instead of underscores) "
                 f"describing {scope_desc}. Output raw comma-separated English tags only with no explanation."
             )
-            if model == "local":
+            if model.startswith("local"):
                 im = Image.open(io.BytesIO(raw_bytes)).convert("RGB")
                 im.thumbnail((1536, 1536))
                 buf = io.BytesIO()
                 im.save(buf, format="PNG")
                 png = base64.b64encode(buf.getvalue()).decode("ascii")
                 res = await _local_llm([{"type": "text", "text": prompt},
-                                        {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{png}"}}])
+                                        {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{png}"}}], model)
                 out = json.loads(res.text)
                 if out.get("status") != "ok":
                     return res
@@ -2663,7 +2683,7 @@ async def get_bootstrap(request: web.Request) -> web.Response:
             "tag_count": len(db),
             "tag_source": _TAG_DB_SOURCE,
             "gdrive_outputs": bool(os.environ.get("ANIMA_GDRIVE_OUTPUTS", "").strip()),
-            "local_llm": _local_llm_installed(),
+            "local_llm": _local_models(),
         },
         "presets": _load_presets(),
     })
