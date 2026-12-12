@@ -2639,17 +2639,28 @@ function persistPresets() {
   persistChain = persistChain.then(doPersistPresets).catch(() => {});
   return persistChain;
 }
+// 서버에만 있는 항목을 내 목록에 합칠 때, 서버에서의 자리(바로 앞 항목 뒤)를 지켜 넣는다 (예전엔 맨 끝에 붙어서 새로 만든 블록이 새로고침 뒤 맨 아래로 내려갔음)
+function mergeKeepOrder(local, serverList, have) {
+  let added = 0, prevId = null;
+  for (const it of serverList) {
+    if (!have.has(it.id)) {
+      const at = prevId == null ? 0 : local.findIndex(x => x.id === prevId) + 1;
+      local.splice(at, 0, it); have.add(it.id); added++;
+    }
+    prevId = it.id;
+  }
+  return added;
+}
 function mergeServerPresets(server) {
   let added = 0;
   const have = new Set(state.presets.categories.flatMap(c => c.blocks.map(b => b.id)));
   for (const sc of server.categories || []) {
     let cat = state.presets.categories.find(c => c.id === sc.id);
     if (!cat) { cat = { ...sc, blocks: [] }; state.presets.categories.push(cat); }
-    for (const b of sc.blocks || []) if (!have.has(b.id)) { cat.blocks.push(b); have.add(b.id); added++; }
+    added += mergeKeepOrder(cat.blocks, sc.blocks || [], have);
   }
   const sets = state.presets.saved_sets = state.presets.saved_sets || [];
-  const haveSet = new Set(sets.map(x => x.id));
-  for (const x of server.saved_sets || []) if (!haveSet.has(x.id)) { sets.push(x); added++; }
+  added += mergeKeepOrder(sets, server.saved_sets || [], new Set(sets.map(x => x.id)));
   state.presets.rev = server.rev;
   return added;
 }
