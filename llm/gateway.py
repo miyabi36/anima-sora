@@ -136,6 +136,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.reply(200, {'state': state(), 'model': current})
         if self.path.split('?')[0] in ('/', '/index.html'):
             return self.reply(200, (ROOT / 'web' / 'index.html').read_bytes(), 'text/html; charset=utf-8')
+        if self.path.startswith('/katex/'):  # math rendering files, served from this machine
+            base = (ROOT / 'web' / 'katex').resolve()
+            f = (base / self.path.split('?')[0][len('/katex/'):]).resolve()
+            kinds = {'.js': 'text/javascript', '.css': 'text/css', '.woff2': 'font/woff2',
+                     '.woff': 'font/woff', '.ttf': 'font/ttf'}
+            if base in f.parents and f.suffix in kinds and f.is_file():
+                return self.reply(200, f.read_bytes(), kinds[f.suffix])
         self.reply(404, {})
 
     def do_POST(self):

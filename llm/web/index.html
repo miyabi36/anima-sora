@@ -9,6 +9,8 @@
 <meta name="theme-color" content="#0f1716" media="(prefers-color-scheme: dark)">
 <link rel="icon" href="data:,">
 <title>개인 채팅</title>
+<link rel="stylesheet" href="katex/katex.min.css">
+<script src="katex/katex.min.js"></script>
 <style>
 :root{
   color-scheme:light dark;
@@ -64,7 +66,24 @@ main>.col{min-height:100%;display:flex;flex-direction:column}
 .u{align-self:flex-end;max-width:min(85%,34em);background:var(--sunk);padding:10px 16px;
   border-radius:18px 18px 6px 18px;white-space:pre-wrap}
 .u img{display:inline-block;margin-right:6px;max-width:min(240px,100%);max-height:240px;border-radius:10px;margin-bottom:6px}
-.a .body{white-space:pre-wrap}
+.a .body>:first-child{margin-top:0}
+.a .body>:last-child{margin-bottom:0}
+.a p{margin:0 0 12px}
+.a h2,.a h3,.a h4,.a h5,.a h6{line-height:1.4;font-weight:600;margin:24px 0 10px;text-wrap:balance}
+.a h2{font-size:23px}.a h3{font-size:20px}.a h4{font-size:18px}.a h5,.a h6{font-size:16px}
+.a hr{border:0;border-top:1px solid var(--line);margin:20px 0}
+.a ul,.a ol{margin:0 0 12px;padding-left:1.5em}
+.a li{margin:4px 0}
+.a li>ul,.a li>ol,.a li>p{margin:4px 0}
+.a blockquote{margin:0 0 12px;padding:10px 14px;background:var(--sunk);border-radius:10px;color:var(--soft)}
+.a blockquote>:last-child{margin-bottom:0}
+.a .scroll{overflow-x:auto;margin:0 0 12px}
+.a table{border-collapse:collapse;font-size:15px;min-width:50%}
+.a th,.a td{border:1px solid var(--line);padding:6px 12px;text-align:left;vertical-align:top}
+.a th{background:var(--sunk);font-weight:600}
+.a a{color:var(--accent);text-underline-offset:3px}
+.a .math{display:block;overflow-x:auto;overflow-y:hidden;margin:0 0 12px;padding-block:2px}
+.a .math .katex-display{margin:0}
 .a pre{background:var(--code);color:var(--code-ink);border-radius:12px;padding:14px 16px;overflow-x:auto;
   font:14px/1.6 var(--mono);white-space:pre;word-break:normal;overflow-wrap:normal;margin:10px 0}
 .a code{font-family:var(--mono);font-size:.9em}
@@ -99,26 +118,80 @@ footer{padding-block:4px max(12px,env(safe-area-inset-bottom))}
 .chip span{font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:14em;line-height:44px}
 .chip button{width:44px;padding:0;color:var(--soft);flex:none;display:grid;place-items:center}
 .u .names{font-size:13px;color:var(--soft)}
+#rules{border-bottom:1px solid var(--line);background:var(--surface)}
+#rules .col{padding-block:12px}
+#rules label{display:block;font-size:14px;font-weight:600;margin-bottom:6px}
+#system{display:block;width:100%;min-height:96px;max-height:40dvh;resize:vertical;background:var(--bg);border:1px solid var(--line);border-radius:12px;padding:10px 12px;caret-color:var(--accent)}
+#system::placeholder{color:var(--soft)}
+#rules p{margin:6px 0 0;font-size:13px;color:var(--soft)}
+#rulesbtn[data-set="1"]{color:var(--accent);font-weight:600}
+@media (max-width:420px){header .col{gap:4px}.quiet{padding:0 8px}}
+#side{position:fixed;inset:0 auto 0 0;width:min(300px,84vw);z-index:3;display:flex;flex-direction:column;gap:8px;
+  padding:12px;background:var(--surface);border-right:1px solid var(--line);transform:translateX(-101%);visibility:hidden;
+  transition:transform .2s,visibility .2s}
+.drawer #side{transform:none;visibility:visible}
+#shade{position:fixed;inset:0;z-index:2;background:#0007;opacity:0;pointer-events:none;transition:opacity .2s}
+.drawer #shade{opacity:1;pointer-events:auto}
+#side h2{font-size:14px;font-weight:600;color:var(--soft);margin:8px 8px 0}
+#new2{background:var(--accent);color:var(--on-accent);font-weight:600}
+#chats{flex:1;overflow-y:auto;list-style:none;margin:0;padding:0;scrollbar-width:thin}
+#chats li{display:flex;align-items:center;gap:4px}
+#chats .open{flex:1;min-width:0;text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;border-radius:22px}
+#chats .open:hover,#chats .open[aria-current]{background:var(--sunk)}
+#chats .del,#wipe{font-size:13px;color:var(--soft)}
+#chats .del{padding:0 8px;white-space:nowrap}
+#chats input{flex:1;min-width:0;height:44px;font:inherit;color:inherit;background:var(--bg);border:1px solid var(--accent);border-radius:12px;padding:0 12px}
+#side .arm{color:var(--danger);font-weight:600}
+.turn{display:flex;flex-direction:column;align-items:flex-end}
+.turn .u{align-self:flex-end}
+.tools{display:flex;margin-top:2px}
+.turn .tools button,.a .tools button{min-height:36px;font-size:13px;color:var(--soft);padding:0 10px}
+.turn .tools button:hover,.a .tools button:hover{background:var(--sunk);color:var(--ink)}
+.working .tools .redo{display:none}
+.turn.editing{align-items:stretch}
+.turn textarea{width:100%;min-height:96px;resize:vertical;background:var(--surface);border:1px solid var(--accent);border-radius:14px;padding:10px 14px}
+.editrow{display:flex;align-items:center;gap:8px;margin-top:6px}
+.editrow span{font-size:13px;color:var(--soft)}
 #saved{margin:8px 4px 0;font-size:12px;color:var(--soft);text-align:center;line-height:1.5}
 @media (prefers-reduced-motion:reduce){*{animation-duration:3s!important;transition:none!important}}
 </style>
 </head>
 <body>
+<aside id="side" aria-label="대화 목록">
+  <button id="new2" type="button">새 대화</button>
+  <h2>전체</h2>
+  <ul id="chats"></ul>
+  <button id="wipe" type="button">모두 삭제</button>
+</aside>
+<div id="shade"></div>
+
 <header>
   <div class="col">
+    <button id="menu" class="icon" type="button" aria-label="대화 목록" title="대화 목록">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+    </button>
     <div class="grow">
       <select id="model" aria-label="모델 선택"><option>모델 확인 중</option></select>
       <p id="state" role="status">모델 확인 중</p>
     </div>
-    <button id="clear" class="quiet" type="button">기록 삭제</button>
+    <button id="rulesbtn" class="quiet" type="button" aria-expanded="false" aria-controls="rules">지시사항</button>
+    <button id="new" class="quiet" type="button">새 대화</button>
   </div>
 </header>
+
+<section id="rules" hidden>
+  <div class="col">
+    <label for="system">시스템 지시사항</label>
+    <textarea id="system" placeholder="예: 항상 한국어로, 짧게 답해. 모르면 모른다고 해."></textarea>
+    <p>입력하면 바로 저장되고 다음 메시지부터 적용됨. 이 브라우저에만 저장됨.</p>
+  </div>
+</section>
 
 <main id="scroll">
   <div class="col">
     <div id="empty">
       <h2>대화는 이 기기에만 남습니다</h2>
-      <p>서버는 내용을 저장하지 않습니다. 기록은 이 브라우저에 보관되고, 위의 기록 삭제로 언제든 지울 수 있습니다.</p>
+      <p>서버는 내용을 저장하지 않습니다. 기록은 이 브라우저에 보관되고, 대화 목록에서 언제든 지울 수 있습니다.</p>
     </div>
     <div id="log" aria-live="polite"></div>
   </div>
@@ -146,8 +219,9 @@ footer{padding-block:4px max(12px,env(safe-area-inset-bottom))}
 </footer>
 
 <script>
-// Conversation is saved only in this browser (localStorage). The server keeps nothing.
-const STORE = 'llm-chat-history';
+// Chats are saved only in this browser (localStorage). The server keeps nothing.
+const STORE = 'llm-chats';
+const OLD_STORE = 'llm-chat-history';   // single history used before the chat list existed
 const $ = id => document.getElementById(id);
 const el = (tag, cls, text) => {
   const d = document.createElement(tag);
@@ -155,52 +229,194 @@ const el = (tag, cls, text) => {
   if (text !== undefined) d.textContent = text;
   return d;
 };
-let history = [], busy = null, attached = [], reading = 0, model = 'off';
+let chatId = null, history = [], busy = null, attached = [], reading = 0, model = 'off';
 
 const nearBottom = () => { const s = $('scroll'); return s.scrollHeight - s.scrollTop - s.clientHeight < 80; };
 const toBottom = () => { $('scroll').scrollTop = $('scroll').scrollHeight; };
+const note = text => { $('saved').textContent = text; };
 
+// Always re-read, so another open tab's chats are not overwritten.
+function loadChats() {
+  try { return JSON.parse(localStorage.getItem(STORE)) || []; } catch { return []; }
+}
+function storeChats(chats) {
+  try { localStorage.setItem(STORE, JSON.stringify(chats)); return true; }
+  catch { note('브라우저 저장 공간이 부족해 저장되지 않음. 오래된 대화를 삭제하세요.'); return false; }
+}
+const textOf = m => m.shown ?? (Array.isArray(m.content)
+  ? m.content.filter(p => p.type === 'text').map(p => p.text).join('\n\n')
+  : m.content);
+const titleOf = messages => {
+  const first = messages.find(m => m.role === 'user');
+  return ((first && (textOf(first) || first.names?.join(', '))) || '새 대화').replace(/\s+/g, ' ').slice(0, 40);
+};
 function refresh() {
   $('empty').hidden = $('log').childElementCount > 0;
   $('log').hidden = !$('empty').hidden;
-  $('clear').disabled = !history.length && !$('log').childElementCount;
-  $('saved').textContent = history.length ? `메시지 ${history.length}개가 이 브라우저에 저장됨` : '';
   $('send').disabled = !busy && (model !== 'on' || reading > 0 || (!$('q').value.trim() && !attached.length));
+  document.body.classList.toggle('working', !!busy);
 }
 function save() {
+  if (!history.length) return true;
   // Images are dropped from the saved copy: they would overflow the storage quota.
-  const slim = history.map(m => Array.isArray(m.content)
+  const messages = history.map(m => Array.isArray(m.content)
     ? {...m, content: m.content.filter(p => p.type === 'text').map(p => p.text).join('\n\n')}
     : m);
-  try { localStorage.setItem(STORE, JSON.stringify(slim)); }
-  catch { $('saved').textContent = '브라우저 저장 공간이 부족해 이번 대화는 저장되지 않음'; return false; }
-  return true;
+  chatId ||= Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+  const all = loadChats(), name = all.find(c => c.id === chatId)?.name;
+  const chats = all.filter(c => c.id !== chatId);
+  chats.unshift({id: chatId, title: name || titleOf(messages), name, messages});
+  const ok = storeChats(chats);
+  drawChats();
+  return ok;
 }
 
-// Fenced code, inline code and bold only. Built with DOM nodes, never innerHTML.
+// Markdown: headings, rules, lists, quotes, tables, code, bold, italic, strike, links. DOM nodes only, never innerHTML.
+const INLINE = /(`[^`\n]+`)|\$\$(.+?)\$\$|\\\((.+?)\\\)|\$(?![\s$])((?:\\.|[^$\\\n])+?)(?<!\s)\$(?!\d)|\*\*(.+?)\*\*|__(.+?)__|~~(.+?)~~|(?<![\w*])\*([^*\s](?:[^*\n]*[^*\s])?)\*(?![\w*])|\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/;
+function math(tex, display) {
+  const node = el('span', display ? 'math' : '');
+  if (window.katex) katex.render(tex, node, {displayMode: display, throwOnError: false});
+  else node.textContent = tex;
+  return node;
+}
+function inline(target, text) {
+  let m;
+  while ((m = INLINE.exec(text))) {
+    const [all, code, dd, paren, dollar, b1, b2, del, em, label, url] = m;
+    target.append(text.slice(0, m.index));
+    if (code) target.append(el('code', '', code.slice(1, -1)));
+    else if (dd ?? paren ?? dollar) target.append(math(dd ?? paren ?? dollar, !!dd));
+    else if (url) {
+      const a = el('a', '', label);
+      a.href = url; a.target = '_blank'; a.rel = 'noreferrer noopener';
+      target.append(a);
+    } else {
+      const node = el(del ? 'del' : em ? 'em' : 'strong');
+      inline(node, b1 || b2 || del || em);
+      target.append(node);
+    }
+    text = text.slice(m.index + all.length);
+  }
+  target.append(text);
+}
+const ITEM = /^(\s*)([-*+]|\d{1,9}[.)])\s+(.*)$/;
+const RULE = /^\s{0,3}([-*_])(\s*\1){2,}\s*$/;
+const HEAD = /^\s{0,3}(#{1,6})\s+(.*?)\s*#*$/;
+const FENCE = /^\s*(```|~~~)/;
+const MATH = /^\s*(\$\$|\\\[)/;
+const cells = line => line.trim().replace(/^\||\|$/g, '').split(/(?<!\\)\|/).map(c => c.trim().replace(/\\\|/g, '|'));
+const isTable = (lines, i) => lines[i].includes('|') && /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/.test(lines[i + 1] || '') && lines[i + 1].includes('-');
+const startsBlock = (lines, i) => MATH.test(lines[i]) || FENCE.test(lines[i]) || HEAD.test(lines[i]) || RULE.test(lines[i]) || ITEM.test(lines[i]) || /^\s*>/.test(lines[i]) || isTable(lines, i);
+
+function blocks(target, lines) {
+  let i = 0, m;
+  while (i < lines.length) {
+    const line = lines[i];
+    if (!line.trim()) { i++; continue; }
+    if ((m = line.match(MATH))) {
+      // Display math runs until its closing mark, on this line or a later one.
+      const close = m[1] === '$$' ? '$$' : '\\]';
+      let tex = line.slice(m[0].length), j = i, end;
+      while ((end = tex.indexOf(close)) < 0 && j + 1 < lines.length) tex += '\n' + lines[++j];
+      if (end >= 0) {
+        target.append(math(tex.slice(0, end), true));
+        const after = tex.slice(end + close.length).trim();
+        if (after) { const p = el('p'); inline(p, after); target.append(p); }
+        i = j + 1;
+      } else { target.append(el('p', '', line)); i++; }   // still streaming
+      continue;
+    }
+    if ((m = line.match(FENCE))) {
+      const body = [];
+      for (i++; i < lines.length && !lines[i].trim().startsWith(m[1]); i++) body.push(lines[i]);
+      i++;
+      const pre = el('pre');
+      pre.append(el('code', '', body.join('\n')));
+      target.append(pre);
+    } else if ((m = line.match(HEAD))) {
+      const h = el('h' + Math.min(m[1].length + 1, 6));
+      inline(h, m[2]); target.append(h); i++;
+    } else if (RULE.test(line)) {
+      target.append(el('hr')); i++;
+    } else if (/^\s*>/.test(line)) {
+      const body = [];
+      while (i < lines.length && /^\s*>/.test(lines[i])) body.push(lines[i++].replace(/^\s*>\s?/, ''));
+      const q = el('blockquote');
+      blocks(q, body); target.append(q);
+    } else if (isTable(lines, i)) {
+      const wrap = el('div', 'scroll'), table = el('table');
+      const row = (text, tag) => {
+        const tr = el('tr');
+        for (const c of cells(text)) { const d = el(tag); inline(d, c); tr.append(d); }
+        table.append(tr);
+      };
+      row(line, 'th');
+      for (i += 2; i < lines.length && lines[i].includes('|') && lines[i].trim(); i++) row(lines[i], 'td');
+      wrap.append(table); target.append(wrap);
+    } else if ((m = line.match(ITEM))) {
+      const indent = m[1].length, ordered = /\d/.test(m[2]);
+      const list = el(ordered ? 'ol' : 'ul');
+      if (ordered) list.start = parseInt(m[2], 10);
+      while (i < lines.length) {
+        const item = lines[i].match(ITEM);
+        if (!item || item[1].length !== indent || /\d/.test(item[2]) !== ordered) break;
+        const li = el('li'), rest = [];
+        inline(li, item[3]);
+        // Lines indented further than the marker belong to this item (nested lists, code, more text).
+        for (i++; i < lines.length; i++) {
+          if (!lines[i].trim()) {
+            const next = lines.slice(i + 1).find(l => l.trim());
+            if (next === undefined || next.search(/\S/) <= indent) break;
+            rest.push('');
+          } else if (lines[i].search(/\S/) > indent) rest.push(lines[i]);
+          else break;
+        }
+        if (rest.length) {
+          const cut = Math.min(...rest.filter(l => l).map(l => l.search(/\S/)));
+          blocks(li, rest.map(l => l.slice(cut)));
+        }
+        list.append(li);
+        let j = i;
+        while (j < lines.length && !lines[j].trim()) j++;
+        const following = lines[j]?.match(ITEM);
+        if (following && following[1].length === indent && /\d/.test(following[2]) === ordered) i = j;
+      }
+      target.append(list);
+    } else {
+      const p = el('p');
+      const body = [line];
+      for (i++; i < lines.length && lines[i].trim() && !startsBlock(lines, i); i++) body.push(lines[i]);
+      body.forEach((text, n) => { if (n) p.append(el('br')); inline(p, text.trim()); });
+      target.append(p);
+    }
+  }
+}
 function render(target, text) {
   target.textContent = '';
-  text.split('```').forEach((part, i) => {
-    if (i % 2) {
-      const pre = el('pre');
-      pre.append(el('code', '', part.replace(/^[^\n]*\n/, '').replace(/\n$/, '')));
-      target.append(pre);
-      return;
-    }
-    part = part.replace(/^\n+|\n+$/g, '');   // the code block already has its own margin
-    for (const bit of part.split(/(`[^`\n]+`|\*\*[^*\n]+\*\*)/)) {
-      if (bit.startsWith('`') && bit.length > 1) target.append(el('code', '', bit.slice(1, -1)));
-      else if (bit.startsWith('**') && bit.length > 4) target.append(el('strong', '', bit.slice(2, -2)));
-      else if (bit) target.append(bit);
-    }
-  });
+  blocks(target, text.replace(/\r/g, '').split('\n'));
 }
-function userBubble(text, images = [], names = []) {
-  const d = el('div', 'u');
-  for (const src of images) { const i = el('img'); i.src = src; i.alt = '보낸 이미지'; d.append(i); }
-  if (names.length) d.append(el('div', 'names', '첨부: ' + names.join(', ')));
-  d.append(text);
-  $('log').append(d);
+
+async function copyText(button, text) {
+  try { await navigator.clipboard.writeText(text); button.textContent = '복사됨'; }
+  catch { button.textContent = '복사 실패'; }
+  setTimeout(() => button.textContent = '복사', 1500);
+}
+function action(label, run, needsModel) {
+  const b = el('button', needsModel ? 'redo' : '', label);
+  b.type = 'button';
+  b.onclick = () => run(b);
+  return b;
+}
+function userBubble(m, index) {
+  const wrap = el('div', 'turn'), d = el('div', 'u'), tools = el('div', 'tools');
+  const images = Array.isArray(m.content) ? m.content.filter(p => p.type === 'image_url') : [];
+  for (const p of images) { const i = el('img'); i.src = p.image_url.url; i.alt = '보낸 이미지'; d.append(i); }
+  if (m.names?.length) d.append(el('div', 'names', '첨부: ' + m.names.join(', ')));
+  d.append(textOf(m));
+  tools.append(action('복사', b => copyText(b, textOf(m))),
+               action('편집', () => edit(wrap, m, index), true));
+  wrap.append(d, tools);
+  $('log').append(wrap);
 }
 function answerBox() {
   const box = el('div', 'a');
@@ -208,22 +424,65 @@ function answerBox() {
   think.append(el('summary', '', '생각 과정'), thought);
   think.hidden = true;
   const body = el('div', 'body'), err = el('div', 'err'), tools = el('div', 'tools');
-  const copy = el('button', '', '복사');
-  copy.type = 'button';
-  tools.append(copy);
   tools.hidden = true;
   box.append(think, body, err, tools);
   $('log').append(box);
-  return {box, think, thought, body, err, tools, copy};
+  return {box, think, thought, body, err, tools};
 }
-function finish(ui, text) {
+function finish(ui, text, index) {
   render(ui.body, text);
+  ui.tools.textContent = '';
+  ui.tools.append(action('복사', b => copyText(b, text)),
+                  action('다시 생성', () => retry(index), true));
   ui.tools.hidden = !text;
-  ui.copy.onclick = async () => {
-    try { await navigator.clipboard.writeText(text); ui.copy.textContent = '복사됨'; }
-    catch { ui.copy.textContent = '복사 실패'; }
-    setTimeout(() => ui.copy.textContent = '복사', 1500);
-  };
+}
+function renderAll() {
+  $('log').textContent = '';
+  history.forEach((m, i) => {
+    if (m.role === 'user') userBubble(m, i);
+    else finish(answerBox(), m.content, i);
+  });
+  refresh();
+}
+
+// Redo the answer at `index`: it and everything after it are replaced.
+function retry(index) {
+  if (busy || model !== 'on') return note('모델이 켜지고 답변이 끝난 뒤에 다시 생성할 수 있음');
+  const before = history;
+  history = history.slice(0, index);
+  renderAll();
+  generate(before);
+}
+function edit(wrap, m, index) {
+  if (busy) return;
+  const box = el('textarea'), row = el('div', 'editrow');
+  box.value = textOf(m);
+  box.setAttribute('aria-label', '메시지 수정');
+  const hasLater = history.length > index + 2;
+  row.append(el('span', 'grow', hasLater ? '보내면 이 뒤의 대화는 지워짐' : ''),
+    action('취소', renderAll),
+    action('보내기', () => {
+      const text = box.value.trim();
+      if (model !== 'on') return note('모델이 켜진 뒤에 보낼 수 있음');
+      let changed = {role: 'user', content: text};
+      if (Array.isArray(m.content)) {
+        // keep attached files and images, replace only what was typed
+        const kept = m.content.filter((p, n) => !(n === m.content.length - 1 && p.type === 'text' && p.text === m.shown));
+        changed = {...m, shown: text, content: [...kept, ...(text ? [{type: 'text', text}] : [])]};
+      } else if (m.names) {
+        const files = m.content.endsWith(m.shown) ? m.content.slice(0, m.content.length - m.shown.length).trimEnd() : m.content;
+        changed = {...m, shown: text, content: [files, text].filter(Boolean).join('\n\n')};
+      }
+      if (!text && !m.names) return;
+      const before = history;
+      history = [...history.slice(0, index), changed];
+      renderAll();
+      generate(before);
+    }, true));
+  wrap.textContent = '';
+  wrap.classList.add('editing');
+  wrap.append(box, row);
+  box.focus();
 }
 
 const MAX_CHARS = 60000;   // the model reads 32k tokens at once
@@ -273,7 +532,7 @@ async function addFiles(list) {
     reading--; showFiles();
   }
   $('pick').value = '';
-  if (problems.length) $('saved').textContent = problems.join(' / ');
+  if (problems.length) note(problems.join(' / '));
 }
 function setBusy(controller) {
   busy = controller;
@@ -281,33 +540,53 @@ function setBusy(controller) {
   $('i-send').toggleAttribute('hidden', !!busy);
   $('i-stop').toggleAttribute('hidden', !busy);
   $('send').setAttribute('aria-label', busy ? '중지' : '전송');
-  $('send').title = busy ? '중지' : '전송 (Enter)';
+  $('send').title = busy ? '중지' : '전송';
 }
 
-async function send() {
+const RULES = 'llm-system-prompt';   // kept when chats are deleted
+const systemMessage = () => {
+  const text = $('system').value.trim();
+  return text ? [{role: 'system', content: text}] : [];
+};
+const markRules = () => {
+  const on = !!$('system').value.trim();
+  $('rulesbtn').dataset.set = on ? '1' : '0';
+  $('rulesbtn').textContent = on ? '지시사항 켜짐' : '지시사항';
+};
+
+function send() {
   const text = $('q').value.trim(), files = attached;
-  if ((!text && !files.length) || reading || model !== 'on') return;
+  if ((!text && !files.length) || reading || busy || model !== 'on') return;
   const names = files.map(a => a.name);
   const parts = [
     ...files.filter(a => a.text).map(a => ({type: 'text', text: `[파일: ${a.name}]\n${a.text}`})),
     ...files.filter(a => a.image).map(a => ({type: 'image_url', image_url: {url: a.image}})),
     ...(text ? [{type: 'text', text}] : [])
   ];
-  history.push(files.length ? {role: 'user', content: parts, shown: text, names} : {role: 'user', content: text});
-  userBubble(text, files.filter(a => a.image).map(a => a.image), names);
+  const before = history;
+  history = [...history, files.length ? {role: 'user', content: parts, shown: text, names} : {role: 'user', content: text}];
   $('q').value = ''; attached = []; showFiles();
+  renderAll();
+  return generate(before, () => {       // nothing came back: put the message in the box again
+    if (!$('q').value) $('q').value = text;
+    if (!attached.length) { attached = files; showFiles(); }
+  });
+}
+
+// Answer the last message in `history`. `before` is restored if no answer arrives.
+async function generate(before, giveBack) {
   const ui = answerBox();
   ui.body.append(el('span', 'wait'), '답변 준비 중');
   const controller = new AbortController();
   setBusy(controller);
   refresh(); toBottom();
 
-  let answer = '', thought = '', problem = '';
+  let answer = '', thought = '', problem = '', fresh = false;
   try {
     const res = await fetch('v1/chat/completions', {
       method: 'POST', signal: controller.signal, cache: 'no-store',
       headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({messages: history.map(({role, content}) => ({role, content})), stream: true, cache_prompt: false})
+      body: JSON.stringify({messages: [...systemMessage(), ...history.map(({role, content}) => ({role, content}))], stream: true, cache_prompt: false})
     });
     if (res.status === 401) throw new Error('로그인이 풀렸습니다. 새로고침해서 다시 로그인하세요.');
     if (!res.ok) throw new Error(`서버가 요청을 거절했습니다 (HTTP ${res.status}). 잠시 뒤 다시 보내세요.`);
@@ -326,8 +605,9 @@ async function send() {
           thought += delta.reasoning_content;
           ui.think.hidden = false; ui.thought.textContent = thought;
         }
-        if (delta.content) { answer += delta.content; ui.body.textContent = answer; }
+        if (delta.content) { answer += delta.content; fresh = true; }
       }
+      if (fresh) { render(ui.body, answer); fresh = false; }
       if (stick) toBottom();
     }
   } catch (e) {
@@ -335,24 +615,123 @@ async function send() {
       problem = e instanceof TypeError ? '서버에 연결할 수 없습니다. 주소와 인터넷 연결을 확인하세요.' : e.message;
   }
   setBusy(null);
-  finish(ui, answer);
-  ui.err.textContent = problem;
   if (answer) {
     history.push({role: 'assistant', content: answer});
+    finish(ui, answer, history.length - 1);
+    ui.err.textContent = problem;
+    if (save()) note('');
+    refresh();
   } else {
-    history.pop();
-    if (!$('q').value) $('q').value = text;   // keep the message and files so they can be resent
-    if (!attached.length) { attached = files; showFiles(); }
-    if (!problem) ui.body.textContent = '중지됨';
+    history = before;
+    renderAll();
+    giveBack?.();
+    note(problem || '중지됨');
+    refresh();
   }
-  const ok = save();
-  if (ok) refresh();
 }
+
+// Chat list
+function openChat(id) {
+  if (busy) return note('답변을 중지하거나 끝난 뒤에 옮길 수 있음');
+  const chat = loadChats().find(c => c.id === id);
+  chatId = chat ? chat.id : null;
+  history = chat ? chat.messages : [];
+  attached = []; showFiles();
+  renderAll(); drawChats(); note(''); toBottom();
+  document.body.classList.remove('drawer');
+}
+function twoStep(button, label, run) {
+  let timer = 0;
+  button.onclick = () => {
+    if (timer) { clearTimeout(timer); timer = 0; button.textContent = label; button.classList.remove('arm'); return run(); }
+    button.textContent = '삭제 확인'; button.classList.add('arm');
+    timer = setTimeout(() => { timer = 0; button.textContent = label; button.classList.remove('arm'); }, 3000);
+  };
+}
+function rename(row, chat) {
+  const box = el('input');
+  box.value = chat.title;
+  box.maxLength = 60;
+  box.setAttribute('aria-label', '대화 이름');
+  let done = false;
+  const close = keep => {
+    if (done) return;
+    done = true;
+    const chats = loadChats(), c = chats.find(x => x.id === chat.id), name = box.value.trim();
+    if (keep && c) {       // an empty name goes back to the automatic one
+      c.name = name || undefined;
+      c.title = name || titleOf(c.messages);
+      storeChats(chats);
+    }
+    drawChats();
+  };
+  box.onkeydown = e => {
+    if (e.key === 'Enter' && !e.isComposing) close(true);
+    if (e.key === 'Escape') { e.stopPropagation(); close(false); }
+  };
+  box.onblur = () => close(true);
+  row.textContent = '';
+  row.append(box);
+  box.focus(); box.select();
+}
+function drawChats() {
+  const list = $('chats'), chats = loadChats();
+  list.textContent = '';
+  for (const c of chats) {
+    const row = el('li'), open = el('button', 'open', c.title), del = el('button', 'del', '삭제');
+    open.type = del.type = 'button';
+    if (c.id === chatId) open.setAttribute('aria-current', 'true');
+    open.onclick = () => openChat(c.id);
+    twoStep(del, '삭제', () => {
+      if (busy) return note('답변이 끝난 뒤에 삭제할 수 있음');
+      storeChats(loadChats().filter(x => x.id !== c.id));
+      c.id === chatId ? openChat(null) : drawChats();
+    });
+    const ren = el('button', 'del', '이름');
+    ren.type = 'button';
+    ren.setAttribute('aria-label', c.title + ' 이름 바꾸기');
+    ren.onclick = () => rename(row, c);
+    row.append(open, ren, del);
+    list.append(row);
+  }
+  $('wipe').hidden = !chats.length;
+}
+twoStep($('wipe'), '모두 삭제', () => {
+  if (busy) return note('답변이 끝난 뒤에 삭제할 수 있음');
+  storeChats([]); openChat(null);
+});
+$('new').onclick = $('new2').onclick = () => { openChat(null); $('q').focus(); };
+$('menu').onclick = () => { drawChats(); document.body.classList.toggle('drawer'); };
+$('shade').onclick = () => document.body.classList.remove('drawer');
+addEventListener('keydown', e => { if (e.key === 'Escape') document.body.classList.remove('drawer'); });
+
+$('system').value = localStorage.getItem(RULES) || '';
+$('system').oninput = () => {
+  try { localStorage.setItem(RULES, $('system').value); }
+  catch { note('브라우저 저장 공간이 부족해 지시사항이 저장되지 않음'); }
+  markRules();
+};
+$('rulesbtn').onclick = () => {
+  $('rules').hidden = !$('rules').hidden;
+  $('rulesbtn').setAttribute('aria-expanded', String(!$('rules').hidden));
+  if (!$('rules').hidden) $('system').focus();
+};
+markRules();
 
 $('composer').onsubmit = e => { e.preventDefault(); busy ? busy.abort() : send(); };
 $('q').oninput = refresh;
+// On phones Enter makes a new line and only the button sends.
+const touch = matchMedia('(pointer: coarse)');
+if (touch.matches) $('q').enterKeyHint = 'enter';
 $('q').onkeydown = e => {
-  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!busy) send(); }
+  if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.isComposing) {
+    e.preventDefault();
+    const q = $('q');
+    q.setRangeText('\n', q.selectionStart, q.selectionEnd, 'end');   // browsers do not do this by themselves
+    refresh();
+    return;
+  }
+  if (e.key === 'Enter' && !touch.matches && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!busy) send(); }
 };
 $('attach').onclick = () => $('pick').click();
 $('pick').onchange = () => addFiles($('pick').files);
@@ -360,19 +739,7 @@ $('q').onpaste = e => { const f = e.clipboardData.files; if (f.length) { e.preve
 $('composer').ondragover = e => { e.preventDefault(); $('composer').classList.add('drop'); };
 $('composer').ondragleave = () => $('composer').classList.remove('drop');
 $('composer').ondrop = e => { e.preventDefault(); $('composer').classList.remove('drop'); addFiles(e.dataTransfer.files); };
-let armed = 0;
-function disarm() { clearTimeout(armed); armed = 0; $('clear').classList.remove('arm'); $('clear').textContent = '기록 삭제'; }
-$('clear').onclick = () => {
-  if (!armed) {
-    $('clear').classList.add('arm'); $('clear').textContent = '한 번 더 눌러 삭제';
-    armed = setTimeout(disarm, 3000);
-    return;
-  }
-  disarm(); busy?.abort();
-  history = []; localStorage.removeItem(STORE); $('log').textContent = ''; refresh();
-};
 
-// Every open page pings. The server starts the model on a ping and stops it after 5 minutes without one.
 function showModels(data) {
   if (!data?.models) return;
   if ($('model').dataset.ready !== '1') {
@@ -394,8 +761,9 @@ $('model').onchange = async () => {
   switching = false;
   $('model').disabled = false;
   await ping();
-  if (refused) $('saved').textContent = '답변을 만드는 중이라 모델을 바꾸지 못함';
+  if (refused) note('답변을 만드는 중이라 모델을 바꾸지 못함');
 };
+// Every open page pings. The server starts the model on a ping and stops it after 5 minutes without one.
 const LABEL = {on: '모델 켜짐', starting: '모델 켜는 중 (1분 안팎)', off: '모델 꺼져 있음', error: '모델을 켜지 못함'};
 let timer = 0;
 async function ping() {
@@ -416,12 +784,14 @@ async function ping() {
 }
 document.addEventListener('visibilitychange', () => { if (!document.hidden) ping(); });
 
-try { history = JSON.parse(localStorage.getItem(STORE)) || []; } catch { history = []; }
-for (const m of history) {
-  if (m.role === 'user') userBubble(m.shown ?? m.content, [], m.names);
-  else finish(answerBox(), m.content);
-}
-refresh(); toBottom(); ping();
+// Carry over the single history from before the chat list.
+try {
+  const old = JSON.parse(localStorage.getItem(OLD_STORE));
+  if (old?.length && storeChats([{id: 'old', title: titleOf(old), messages: old}, ...loadChats()]))
+    localStorage.removeItem(OLD_STORE);
+} catch {}
+openChat(loadChats()[0]?.id);   // a reload comes back to the latest chat
+ping();
 </script>
 </body>
 </html>
