@@ -2140,7 +2140,7 @@ async def llm_page_redirect(request: web.Request) -> web.Response:
 @routes.route("*", "/llm/{tail:.*}")
 async def llm_proxy(request: web.Request) -> web.StreamResponse:
     tail = request.match_info["tail"]
-    if tail not in ("", "index.html", "status", "ping", "switch", "extract", "v1/chat/completions") and not tail.startswith("katex/"):
+    if tail not in ("", "index.html", "status", "ping", "switch", "extract", "search", "v1/chat/completions") and not tail.startswith("katex/"):
         return web.Response(status=404)
     if not _local_llm_installed():
         return web.Response(status=404, text="local model is not installed")

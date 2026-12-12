@@ -4,6 +4,8 @@ Listens on 127.0.0.1 only (the relay server does the login check). Writes nothin
 """
 import http.client, http.server, json, os, pathlib, shlex, signal, subprocess, sys, threading, time
 
+import websearch
+
 ROOT = pathlib.Path(__file__).resolve().parent
 PORT = int(os.environ.get('GATE_PORT', 8090))
 MODEL_PORT = int(os.environ.get('MODEL_PORT', 8092))
@@ -162,6 +164,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if r.returncode:
                 return self.reply(400, {})
             return self.reply(200, {'text': r.stdout.decode('utf-8', 'replace')})
+        if self.path == '/search':           # query in, results out; nothing is kept
+            try:
+                return self.reply(200, {'results': websearch.search(body.decode('utf-8', 'replace'))})
+            except Exception:
+                return self.reply(502, {})
         if self.path != '/v1/chat/completions':
             return self.reply(404, {})
         start()
