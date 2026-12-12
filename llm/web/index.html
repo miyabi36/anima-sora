@@ -135,6 +135,9 @@ footer{padding-block:4px max(12px,env(safe-area-inset-bottom))}
 #side h2{font-size:14px;font-weight:600;color:var(--soft);margin:8px 8px 0}
 #new2{background:var(--accent);color:var(--on-accent);font-weight:600}
 #chats{flex:1;overflow-y:auto;list-style:none;margin:0;padding:0;scrollbar-width:thin}
+#find{flex:none;height:44px;font:inherit;color:inherit;background:var(--bg);border:1px solid var(--line);border-radius:22px;padding:0 14px}
+#chats .open span,#chats .open small{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#chats .open small{font-size:12px;color:var(--soft)}
 #chats li{display:flex;align-items:center;gap:4px}
 #chats .open{flex:1;min-width:0;text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;border-radius:22px}
 #chats .open:hover,#chats .open[aria-current]{background:var(--sunk)}
@@ -152,6 +155,29 @@ footer{padding-block:4px max(12px,env(safe-area-inset-bottom))}
 .turn textarea{width:100%;min-height:96px;resize:vertical;background:var(--surface);border:1px solid var(--accent);border-radius:14px;padding:10px 14px}
 .editrow{display:flex;align-items:center;gap:8px;margin-top:6px}
 .editrow span{font-size:13px;color:var(--soft)}
+.cut{color:var(--soft);font-size:13px;text-align:center}
+.cut summary{cursor:pointer;min-height:32px}
+.cut div{text-align:left;white-space:pre-wrap;background:var(--sunk);border-radius:10px;padding:10px 14px}
+footer{position:relative}
+#down{position:absolute;bottom:calc(100% + 8px);left:50%;transform:translateX(-50%);z-index:1;width:44px;height:44px;padding:0;
+  display:grid;place-items:center;border-radius:50%;background:var(--surface);border:1px solid var(--line);box-shadow:var(--shadow)}
+#down:active{transform:translateX(-50%) scale(.95)}
+.sent{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:6px}
+.chip .see{width:auto;flex:0 1 auto;display:flex;align-items:center;gap:8px;min-width:0;min-height:40px;padding:0;background:none;border:0;color:inherit;font:inherit}
+.chip .see span{text-decoration:underline;text-underline-offset:3px}
+.sent .chip{padding:0 10px}
+#viewer{width:min(1000px,100vw - 16px);height:calc(100dvh - 16px);max-width:none;max-height:none;padding:0;border:1px solid var(--line);
+  border-radius:14px;background:var(--bg);color:var(--ink)}
+#viewer[open]{display:flex;flex-direction:column}
+#viewer::backdrop{background:#000b}
+#viewer .bar{display:flex;align-items:center;gap:8px;padding:6px 8px 6px 14px;border-bottom:1px solid var(--line)}
+#viewname{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#viewdown{color:var(--accent);padding:10px}
+#viewbody{flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column}
+#viewbody img{max-width:100%;max-height:100%;margin:auto;object-fit:contain;min-height:0}
+#viewbody iframe{flex:1;border:0;width:100%}
+#viewbody pre{margin:0;padding:14px;white-space:pre-wrap;word-break:break-word;background:none;font:14px/1.6 var(--mono,ui-monospace,monospace)}
+#viewbody p{margin:0;padding:12px 14px;color:var(--soft);font-size:14px}
 #saved{margin:8px 4px 0;font-size:12px;color:var(--soft);text-align:center;line-height:1.5}
 @media (prefers-reduced-motion:reduce){*{animation-duration:3s!important;transition:none!important}}
 </style>
@@ -159,11 +185,21 @@ footer{padding-block:4px max(12px,env(safe-area-inset-bottom))}
 <body>
 <aside id="side" aria-label="대화 목록">
   <button id="new2" type="button">새 대화</button>
-  <h2>전체</h2>
+  <input id="find" type="search" placeholder="대화 검색" aria-label="대화 검색" autocomplete="off">
+  <h2 id="listname">전체</h2>
   <ul id="chats"></ul>
   <button id="wipe" type="button">모두 삭제</button>
 </aside>
 <div id="shade"></div>
+
+<dialog id="viewer" aria-labelledby="viewname">
+  <div class="bar">
+    <span id="viewname"></span>
+    <a id="viewdown">내려받기</a>
+    <button id="viewclose" type="button">닫기</button>
+  </div>
+  <div id="viewbody"></div>
+</dialog>
 
 <header>
   <div class="col">
@@ -198,6 +234,9 @@ footer{padding-block:4px max(12px,env(safe-area-inset-bottom))}
 </main>
 
 <footer>
+  <button id="down" type="button" aria-label="맨 아래로" title="맨 아래로" hidden>
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M19 12l-7 7-7-7"/></svg>
+  </button>
   <div class="col">
     <form id="composer">
       <div id="files" hidden></div>
@@ -250,6 +289,15 @@ const titleOf = messages => {
   const first = messages.find(m => m.role === 'user');
   return ((first && (textOf(first) || first.names?.join(', '))) || '새 대화').replace(/\s+/g, ' ').slice(0, 40);
 };
+// Shown once the reader is well above the latest message.
+function placeDown() {
+  const s = $('scroll');
+  $('down').hidden = s.scrollHeight - s.scrollTop - s.clientHeight < 240;
+}
+$('scroll').addEventListener('scroll', placeDown, {passive: true});
+new ResizeObserver(placeDown).observe($('log'));
+$('down').onclick = () => $('scroll').scrollTo({top: $('scroll').scrollHeight,
+  behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth'});
 function refresh() {
   $('empty').hidden = $('log').childElementCount > 0;
   $('log').hidden = !$('empty').hidden;
@@ -258,14 +306,14 @@ function refresh() {
 }
 function save() {
   if (!history.length) return true;
-  // Images are dropped from the saved copy: they would overflow the storage quota.
+  // Pictures are saved as references; the files themselves live in IndexedDB.
   const messages = history.map(m => Array.isArray(m.content)
-    ? {...m, content: m.content.filter(p => p.type === 'text').map(p => p.text).join('\n\n')}
+    ? {...m, content: m.content.flatMap(p => p.type !== 'image_url' ? [p] : p.file ? [{type: 'image_ref', file: p.file}] : [])}
     : m);
   chatId ||= Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
   const all = loadChats(), name = all.find(c => c.id === chatId)?.name;
   const chats = all.filter(c => c.id !== chatId);
-  chats.unshift({id: chatId, title: name || titleOf(messages), name, messages});
+  chats.unshift({id: chatId, title: name || titleOf(messages), name, messages, summary});
   const ok = storeChats(chats);
   drawChats();
   return ok;
@@ -409,9 +457,20 @@ function action(label, run, needsModel) {
 }
 function userBubble(m, index) {
   const wrap = el('div', 'turn'), d = el('div', 'u'), tools = el('div', 'tools');
-  const images = Array.isArray(m.content) ? m.content.filter(p => p.type === 'image_url') : [];
-  for (const p of images) { const i = el('img'); i.src = p.image_url.url; i.alt = '보낸 이미지'; d.append(i); }
-  if (m.names?.length) d.append(el('div', 'names', '첨부: ' + m.names.join(', ')));
+  const parts = Array.isArray(m.content) ? m.content : [];
+  if (m.names?.length) {
+    const row = el('div', 'sent');
+    m.names.forEach((name, n) => {
+      const id = m.files?.[n];
+      if (!id) return row.append(el('div', 'names', '첨부: ' + name));
+      const image = parts.find(p => p.file === id && p.type === 'image_url')?.image_url.url;
+      row.append(fileChip(name, image, async () => view(await getFile(id))));
+    });
+    d.append(row);
+  }
+  if (!m.files) for (const p of parts) if (p.type === 'image_url') {     // sent before files were kept
+    const i = el('img'); i.src = p.image_url.url; i.alt = '보낸 이미지'; d.append(i);
+  }
   d.append(textOf(m));
   tools.append(action('복사', b => copyText(b, textOf(m))),
                action('편집', () => edit(wrap, m, index), true));
@@ -442,6 +501,7 @@ function renderAll() {
     if (m.role === 'user') userBubble(m, i);
     else finish(answerBox(), m.content, i);
   });
+  markSummary();
   refresh();
 }
 
@@ -449,6 +509,7 @@ function renderAll() {
 function retry(index) {
   if (busy || model !== 'on') return note('모델이 켜지고 답변이 끝난 뒤에 다시 생성할 수 있음');
   const before = history;
+  if (summary && index < summary.upto) summary = null;
   history = history.slice(0, index);
   renderAll();
   generate(before);
@@ -475,6 +536,7 @@ function edit(wrap, m, index) {
       }
       if (!text && !m.names) return;
       const before = history;
+      if (summary && index < summary.upto) summary = null;
       history = [...history.slice(0, index), changed];
       renderAll();
       generate(before);
@@ -485,7 +547,6 @@ function edit(wrap, m, index) {
   box.focus();
 }
 
-const MAX_CHARS = 60000;   // the model reads 32k tokens at once
 const readURL = f => new Promise((ok, no) => {
   const r = new FileReader();
   r.onload = () => ok(r.result); r.onerror = no; r.readAsDataURL(f);
@@ -507,11 +568,9 @@ async function readOne(f) {
 function showFiles() {
   $('files').textContent = '';
   for (const a of attached) {
-    const chip = el('div', 'chip'), x = el('button', '', '×');
-    if (a.image) { const i = el('img'); i.src = a.image; i.alt = ''; chip.append(i); }
-    chip.append(el('span', '', a.name));
+    const chip = fileChip(a.name, a.image, () => view(a)), x = el('button', 'x', '×');
     x.type = 'button'; x.setAttribute('aria-label', a.name + ' 빼기');
-    x.onclick = () => { attached = attached.filter(b => b !== a); showFiles(); };
+    x.onclick = () => { attached = attached.filter(b => b !== a); showFiles(); keepDraft(); };
     chip.append(x);
     $('files').append(chip);
   }
@@ -525,15 +584,174 @@ async function addFiles(list) {
     reading++; showFiles();
     try {
       const a = await readOne(f);
-      const used = attached.reduce((n, b) => n + (b.text?.length || 0), 0);
-      if (a.text && used + a.text.length > MAX_CHARS) throw new Error('너무 길어서 못 올림 (글자 파일은 합쳐서 6만 자까지)');
-      attached.push(a);
+      const used = attached.reduce((n, b) => n + tokens(b.text || ''), 0);
+      if (a.text && used + tokens(a.text) > MAX_FILE_TOKENS) throw new Error('너무 길어서 못 올림 (한글 약 2만 7천 자, 영문·코드 약 5만 5천 자까지)');
+      a.id = newId(); a.file = f;
+      await putFile(a);
+      attached.push(a); keepDraft();
     } catch (e) { problems.push(`${f.name}: ${e.message}`); }
     reading--; showFiles();
   }
   $('pick').value = '';
   if (problems.length) note(problems.join(' / '));
 }
+// When a chat outgrows the model's 32k window, older turns are summarized. The screen keeps everything.
+const CTX_LIMIT = 22000, KEEP = 8000, CHUNK = 14000, MAX_FILE_TOKENS = 22000;
+let summary = null;   // {upto: number of messages covered, text}
+const tokens = text => {      // rough: Korean and other wide characters cost far more than Latin ones
+  const wide = (text.match(/[\u1100-\u11ff\u3040-\u30ff\u3130-\u318f\u4e00-\u9fff\uac00-\ud7a3]/g) || []).length;
+  return Math.ceil(wide * 0.8 + (text.length - wide) * 0.4);
+};
+const msgTokens = m => Array.isArray(m.content)
+  ? m.content.reduce((n, p) => n + (p.type === 'text' ? tokens(p.text) : 1100), 0)
+  : tokens(m.content);
+const contextSize = () => tokens($('system').value + (summary?.text || ''))
+  + history.slice(summary?.upto || 0).reduce((n, m) => n + msgTokens(m), 0);
+
+function outgoing() {
+  const system = [$('system').value.trim(), summary && `이전 대화 요약:\n${summary.text}`].filter(Boolean).join('\n\n');
+  return [...(system ? [{role: 'system', content: system}] : []),
+          ...history.slice(summary?.upto || 0).map(({role, content}) => ({role, content: Array.isArray(content)
+            ? content.filter(p => p.type !== 'image_ref').map(({file, ...p}) => p) : content}))];
+}
+function post(messages, signal, extra) {
+  return fetch('v1/chat/completions', {
+    method: 'POST', signal, cache: 'no-store',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({messages, stream: true, cache_prompt: false, ...extra})
+  });
+}
+async function readStream(res, onDelta, afterChunk) {
+  const reader = res.body.getReader(), dec = new TextDecoder();
+  let buf = '';
+  for (;;) {
+    const {value, done} = await reader.read();
+    if (done) break;
+    buf += dec.decode(value, {stream: true});
+    const lines = buf.split('\n'); buf = lines.pop();
+    for (const line of lines) {
+      if (!line.startsWith('data: ') || line.includes('[DONE]')) continue;
+      onDelta(JSON.parse(line.slice(6)).choices?.[0]?.delta || {});
+    }
+    afterChunk?.();
+  }
+}
+async function summarize(previous, transcript, signal) {
+  const res = await post([
+    {role: 'system', content: '너는 대화 기록을 요약한다. 이어서 대화할 때 필요한 사실, 사용자의 요구와 선호, 결정, 숫자, 이름, 코드의 핵심을 빠짐없이 간결하게 정리한다. 요약만 출력한다.'},
+    {role: 'user', content: (previous ? `지금까지의 요약:\n${previous}\n\n` : '') + `이어진 대화:\n${transcript}\n\n위 내용을 하나의 요약으로 정리해.`}
+  ], signal, {max_tokens: 3000, chat_template_kwargs: {enable_thinking: false}});
+  if (!res.ok) throw new Error(`이전 대화를 요약하지 못했습니다 (HTTP ${res.status}).`);
+  let out = '';
+  await readStream(res, d => { out += d.content || ''; });
+  if (!out.trim()) throw new Error('이전 대화를 요약하지 못했습니다.');
+  return out.trim();
+}
+// Returns true if it shortened what will be sent. `force` is used when the server says it is still too long.
+async function compact(signal, force, status) {
+  if (!force && contextSize() <= CTX_LIMIT) return false;
+  const start = summary?.upto || 0, keep = force ? KEEP / 2 : KEEP;
+  let cut = history.length - 1, used = 0;      // the newest question is always sent as it is
+  for (let i = history.length - 1; i >= start; i--) {
+    used += msgTokens(history[i]);
+    if (used > keep) break;
+    if (history[i].role === 'user') cut = i;
+  }
+  if (cut <= start) return false;
+  status('이전 대화 요약 중');
+  let text = summary?.text || '', chunk = '';
+  for (let i = start; i < cut; i++) {
+    let line = `${history[i].role === 'user' ? '사용자' : '답변'}: ` + (Array.isArray(history[i].content)
+      ? history[i].content.map(p => p.type === 'text' ? p.text : '[이미지]').join('\n') : history[i].content);
+    if (tokens(line) > CHUNK) line = line.slice(0, CHUNK) + ' (뒷부분 생략)';
+    if (chunk && tokens(chunk + line) > CHUNK) { text = await summarize(text, chunk, signal); chunk = ''; }
+    chunk += line + '\n\n';
+  }
+  summary = {upto: cut, text: await summarize(text, chunk, signal)};
+  markSummary();
+  return true;
+}
+function markSummary() {
+  $('log').querySelector('.cut')?.remove();
+  if (!summary) return;
+  const d = el('details', 'cut');
+  d.append(el('summary', '', '여기까지는 요약해서 전달됨'), el('div', '', summary.text));
+  $('log').insertBefore(d, $('log').children[summary.upto] || null);
+}
+
+// Attached files are kept in IndexedDB: photos and PDFs are too big for localStorage.
+const fileDB = new Promise((ok, no) => {
+  const r = indexedDB.open('llm-files', 1);
+  r.onupgradeneeded = () => r.result.createObjectStore('files', {keyPath: 'id'});
+  r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error);
+}).catch(() => null);
+async function filesDo(mode, run) {
+  const db = await fileDB;
+  if (!db) return;
+  return new Promise((ok, no) => {
+    const t = db.transaction('files', mode), r = run(t.objectStore('files'));
+    t.oncomplete = () => ok(r?.result); t.onabort = t.onerror = () => no(t.error);
+  });
+}
+const putFile = a => filesDo('readwrite', s => s.put(a))
+  .catch(() => note('저장 공간이 부족해 첨부파일이 저장되지 않음. 오래된 대화를 삭제하세요.'));
+const getFile = id => filesDo('readonly', s => s.get(id)).catch(() => undefined);
+const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+
+// Remove files that no chat and no unsent message points to any more.
+async function dropOrphans() {
+  const used = new Set([...loadChats().flatMap(c => c.messages), ...history].flatMap(m => m.files || []));
+  for (const a of attached) used.add(a.id);
+  for (const id of draftFiles()) used.add(id);
+  const ids = await filesDo('readonly', s => s.getAllKeys()).catch(() => []) || [];
+  for (const id of ids) if (!used.has(id)) await filesDo('readwrite', s => s.delete(id)).catch(() => {});
+}
+
+// Large view
+let viewURL = '';
+function view(a) {
+  if (!a) return note('이 파일은 이 브라우저에 남아 있지 않음');
+  if (viewURL) URL.revokeObjectURL(viewURL);
+  viewURL = a.file ? URL.createObjectURL(a.file) : '';
+  const body = $('viewbody'), pdf = !a.image && /\.pdf$/i.test(a.name) && viewURL;
+  body.textContent = '';
+  if (a.image) {
+    const i = el('img'); i.src = a.image; i.alt = a.name; body.append(i);
+  } else if (pdf && navigator.pdfViewerEnabled) {
+    const f = el('iframe'); f.src = viewURL; f.title = a.name; body.append(f);
+  } else {
+    if (pdf) body.append(el('p', '', '이 브라우저는 PDF를 바로 보여 주지 못해 뽑아낸 글자를 보여 줌. 원본은 내려받기.'));
+    body.append(el('pre', '', a.text || ''));
+  }
+  $('viewname').textContent = a.name;
+  $('viewdown').hidden = !viewURL;
+  $('viewdown').href = viewURL;
+  $('viewdown').download = a.name;
+  $('viewer').showModal();
+}
+function fileChip(name, image, open) {
+  const chip = el('div', 'chip'), b = el('button', 'see');
+  b.type = 'button';
+  b.title = name + ' 크게 보기';
+  if (image) { const i = el('img'); i.src = image; i.alt = ''; b.append(i); }
+  b.append(el('span', '', name));
+  b.onclick = open;
+  chip.append(b);
+  return chip;
+}
+// Saved messages hold only a reference to each image; put the picture back.
+async function hydrate(messages) {
+  for (const m of messages) {
+    if (!Array.isArray(m.content)) continue;
+    m.content = await Promise.all(m.content.map(async p => {
+      if (p.type !== 'image_ref') return p;
+      const a = await getFile(p.file);
+      return a?.image ? {type: 'image_url', image_url: {url: a.image}, file: p.file} : p;
+    }));
+  }
+  return messages;
+}
+
 function setBusy(controller) {
   busy = controller;
   $('model').disabled = !!busy;
@@ -554,23 +772,35 @@ const markRules = () => {
   $('rulesbtn').textContent = on ? '지시사항 켜짐' : '지시사항';
 };
 
+// Text typed but not answered yet survives leaving the page (this browser only).
+const DRAFT = 'llm-draft', DRAFT_FILES = 'llm-draft-files';
+function draftFiles() {
+  try { return JSON.parse(localStorage.getItem(DRAFT_FILES)) || []; } catch { return []; }
+}
+function keepDraft() {
+  try {
+    $('q').value ? localStorage.setItem(DRAFT, $('q').value) : localStorage.removeItem(DRAFT);
+    attached.length ? localStorage.setItem(DRAFT_FILES, JSON.stringify(attached.map(a => a.id))) : localStorage.removeItem(DRAFT_FILES);
+  } catch {}   // storage full: the chat list already reports it
+}
 function send() {
   const text = $('q').value.trim(), files = attached;
   if ((!text && !files.length) || reading || busy || model !== 'on') return;
-  const names = files.map(a => a.name);
+  const names = files.map(a => a.name), ids = files.map(a => a.id);
+  files.forEach(putFile);
   const parts = [
     ...files.filter(a => a.text).map(a => ({type: 'text', text: `[파일: ${a.name}]\n${a.text}`})),
-    ...files.filter(a => a.image).map(a => ({type: 'image_url', image_url: {url: a.image}})),
+    ...files.filter(a => a.image).map(a => ({type: 'image_url', image_url: {url: a.image}, file: a.id})),
     ...(text ? [{type: 'text', text}] : [])
   ];
   const before = history;
-  history = [...history, files.length ? {role: 'user', content: parts, shown: text, names} : {role: 'user', content: text}];
+  history = [...history, files.length ? {role: 'user', content: parts, shown: text, names, files: ids} : {role: 'user', content: text}];
   $('q').value = ''; attached = []; showFiles();
   renderAll();
   return generate(before, () => {       // nothing came back: put the message in the box again
     if (!$('q').value) $('q').value = text;
     if (!attached.length) { attached = files; showFiles(); }
-  });
+  }).then(keepDraft);
 }
 
 // Answer the last message in `history`. `before` is restored if no answer arrives.
@@ -583,33 +813,29 @@ async function generate(before, giveBack) {
 
   let answer = '', thought = '', problem = '', fresh = false;
   try {
-    const res = await fetch('v1/chat/completions', {
-      method: 'POST', signal: controller.signal, cache: 'no-store',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({messages: [...systemMessage(), ...history.map(({role, content}) => ({role, content}))], stream: true, cache_prompt: false})
-    });
+    const status = label => ui.body.replaceChildren(el('span', 'wait'), label);
+    await compact(controller.signal, false, status);
+    status('답변 준비 중');
+    let res = await post(outgoing(), controller.signal);
+    if (res.status === 400 && await compact(controller.signal, true, status)) {
+      status('답변 준비 중');
+      res = await post(outgoing(), controller.signal);
+    }
     if (res.status === 401) throw new Error('로그인이 풀렸습니다. 새로고침해서 다시 로그인하세요.');
+    if (res.status === 400) throw new Error('메시지가 너무 길어 보낼 수 없습니다. 내용이나 파일을 줄이세요.');
     if (!res.ok) throw new Error(`서버가 요청을 거절했습니다 (HTTP ${res.status}). 잠시 뒤 다시 보내세요.`);
-    const reader = res.body.getReader(), dec = new TextDecoder();
-    let buf = '';
-    for (;;) {
-      const {value, done} = await reader.read();
-      if (done) break;
-      buf += dec.decode(value, {stream: true});
-      const lines = buf.split('\n'); buf = lines.pop();
-      const stick = nearBottom();
-      for (const line of lines) {
-        if (!line.startsWith('data: ') || line.includes('[DONE]')) continue;
-        const delta = JSON.parse(line.slice(6)).choices?.[0]?.delta || {};
-        if (delta.reasoning_content) {
-          thought += delta.reasoning_content;
-          ui.think.hidden = false; ui.thought.textContent = thought;
-        }
-        if (delta.content) { answer += delta.content; fresh = true; }
+    let stick = true;
+    await readStream(res, delta => {
+      stick = nearBottom();
+      if (delta.reasoning_content) {
+        thought += delta.reasoning_content;
+        ui.think.hidden = false; ui.thought.textContent = thought;
       }
+      if (delta.content) { answer += delta.content; fresh = true; }
+    }, () => {
       if (fresh) { render(ui.body, answer); fresh = false; }
       if (stick) toBottom();
-    }
+    });
   } catch (e) {
     if (e.name !== 'AbortError')
       problem = e instanceof TypeError ? '서버에 연결할 수 없습니다. 주소와 인터넷 연결을 확인하세요.' : e.message;
@@ -631,12 +857,12 @@ async function generate(before, giveBack) {
 }
 
 // Chat list
-function openChat(id) {
+async function openChat(id) {
   if (busy) return note('답변을 중지하거나 끝난 뒤에 옮길 수 있음');
   const chat = loadChats().find(c => c.id === id);
   chatId = chat ? chat.id : null;
-  history = chat ? chat.messages : [];
-  attached = []; showFiles();
+  history = chat ? await hydrate(chat.messages) : [];
+  summary = chat?.summary || null;
   renderAll(); drawChats(); note(''); toBottom();
   document.body.classList.remove('drawer');
 }
@@ -674,18 +900,37 @@ function rename(row, chat) {
   row.append(box);
   box.focus(); box.select();
 }
+// Looks in the title, what was said and the file names. Returns the text around a match.
+const query = () => $('find').value.trim().toLowerCase();
+function found(chat, q) {
+  for (const m of chat.messages) {
+    const text = [textOf(m), ...(m.names || [])].join(' ').replace(/\s+/g, ' ');
+    const at = text.toLowerCase().indexOf(q);
+    if (at >= 0) return (at > 15 ? '…' : '') + text.slice(Math.max(0, at - 15), at + q.length + 30);
+  }
+  return chat.title.toLowerCase().includes(q) ? '' : null;
+}
+function showMatch(q) {
+  const hit = [...$('log').querySelectorAll('.u, .a .body')].find(d => d.textContent.toLowerCase().includes(q));
+  hit?.scrollIntoView({block: 'center'});
+}
 function drawChats() {
   const list = $('chats'), chats = loadChats();
   list.textContent = '';
-  for (const c of chats) {
-    const row = el('li'), open = el('button', 'open', c.title), del = el('button', 'del', '삭제');
+  const q = query();
+  const hits = q ? chats.map(c => [c, found(c, q)]).filter(x => x[1] !== null) : chats.map(c => [c, '']);
+  $('listname').textContent = !q ? '전체' : hits.length ? `검색 결과 ${hits.length}개` : '검색 결과 없음';
+  for (const [c, snippet] of hits) {
+    const row = el('li'), open = el('button', 'open'), del = el('button', 'del', '삭제');
+    open.append(el('span', '', c.title));
+    if (snippet) open.append(el('small', '', snippet));
     open.type = del.type = 'button';
     if (c.id === chatId) open.setAttribute('aria-current', 'true');
-    open.onclick = () => openChat(c.id);
+    open.onclick = () => openChat(c.id).then(() => q && showMatch(q));
     twoStep(del, '삭제', () => {
       if (busy) return note('답변이 끝난 뒤에 삭제할 수 있음');
       storeChats(loadChats().filter(x => x.id !== c.id));
-      c.id === chatId ? openChat(null) : drawChats();
+      c.id === chatId ? openChat(null).then(dropOrphans) : (drawChats(), dropOrphans());
     });
     const ren = el('button', 'del', '이름');
     ren.type = 'button';
@@ -698,10 +943,15 @@ function drawChats() {
 }
 twoStep($('wipe'), '모두 삭제', () => {
   if (busy) return note('답변이 끝난 뒤에 삭제할 수 있음');
-  storeChats([]); openChat(null);
+  storeChats([]); openChat(null).then(dropOrphans);
 });
 $('new').onclick = $('new2').onclick = () => { openChat(null); $('q').focus(); };
 $('menu').onclick = () => { drawChats(); document.body.classList.toggle('drawer'); };
+$('viewclose').onclick = () => $('viewer').close();
+$('viewer').onclick = e => { if (e.target === $('viewer')) $('viewer').close(); };
+$('viewer').onclose = () => { $('viewbody').textContent = ''; };
+$('find').oninput = drawChats;
+$('find').onkeydown = e => { if (e.key === 'Escape' && $('find').value) e.stopPropagation(); };
 $('shade').onclick = () => document.body.classList.remove('drawer');
 addEventListener('keydown', e => { if (e.key === 'Escape') document.body.classList.remove('drawer'); });
 
@@ -719,7 +969,7 @@ $('rulesbtn').onclick = () => {
 markRules();
 
 $('composer').onsubmit = e => { e.preventDefault(); busy ? busy.abort() : send(); };
-$('q').oninput = refresh;
+$('q').oninput = () => { keepDraft(); refresh(); };
 // On phones Enter makes a new line and only the button sends.
 const touch = matchMedia('(pointer: coarse)');
 if (touch.matches) $('q').enterKeyHint = 'enter';
@@ -728,7 +978,7 @@ $('q').onkeydown = e => {
     e.preventDefault();
     const q = $('q');
     q.setRangeText('\n', q.selectionStart, q.selectionEnd, 'end');   // browsers do not do this by themselves
-    refresh();
+    keepDraft(); refresh();
     return;
   }
   if (e.key === 'Enter' && !touch.matches && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!busy) send(); }
@@ -790,7 +1040,14 @@ try {
   if (old?.length && storeChats([{id: 'old', title: titleOf(old), messages: old}, ...loadChats()]))
     localStorage.removeItem(OLD_STORE);
 } catch {}
-openChat(loadChats()[0]?.id);   // a reload comes back to the latest chat
+// every visit starts on a new chat; unsent text and files come back
+(async () => {
+  $('q').value = localStorage.getItem(DRAFT) || '';
+  attached = (await Promise.all(draftFiles().map(getFile))).filter(Boolean);
+  showFiles();
+  await openChat(null);
+  dropOrphans();
+})();
 ping();
 </script>
 </body>
