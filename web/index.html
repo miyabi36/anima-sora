@@ -139,6 +139,16 @@
     .pb-free-head span { min-width: 0; }
     .pb-free-head .mini-btn { flex: none; white-space: nowrap; }
     #promptBarBox textarea#freePositive { width: 100%; }
+    .mc-box{margin:10px 0;padding:10px;border:1px solid var(--border,#3a3a44);border-radius:12px;background:var(--surface,transparent)}
+    .mc-head{display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:12px;color:var(--muted,#999);margin-bottom:6px}
+    .mc-add{flex:none;white-space:nowrap;padding:6px 10px;border-radius:8px;border:1px solid var(--border,#3a3a44);background:var(--surface-2,#2a2a33);color:var(--text,#eee);font-size:12px;cursor:pointer}
+    .mc-row{display:flex;gap:6px;align-items:flex-start;margin-bottom:6px}
+    .mc-row .mc-n{flex:0 0 28%;min-width:0}
+    .mc-row .mc-d{flex:1 1 auto;min-width:0;resize:vertical}
+    .mc-row input,.mc-row textarea{box-sizing:border-box;width:100%;padding:8px;border-radius:8px;border:1px solid var(--border,#3a3a44);background:var(--surface-2,#1e1e26);color:var(--text,#eee);font:inherit;font-size:13px}
+    .mc-row .mc-x{flex:none;padding:6px 9px;border-radius:8px;border:1px solid var(--border,#3a3a44);background:transparent;color:var(--danger,#e66);cursor:pointer;font-size:14px}
+    .mc-hint{font-size:11px;color:var(--muted,#999)}
+    .mc-hint code{font-size:11px}
     #promptBarBox textarea.pb-main { min-height: 160px; max-height: 55vh; font-family: var(--mono); font-size: 13px; line-height: 1.5; resize: vertical; }
     .opt-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-top: 8px; font-size: 12px; color: var(--muted); }
     .opt-row label { display: flex; align-items: center; gap: 6px; cursor: pointer; min-width: 0; }
@@ -682,6 +692,11 @@
         <textarea id="freePositive" class="pb-main" data-autocomplete="1" rows="7" placeholder="블록을 고르면 태그가 여기에 들어옵니다. 직접 쓰거나 고쳐도 됩니다 (Danbooru · __와일드카드__ · &lt;A|B&gt;)" oninput="onFreePositiveInput()"></textarea>
         <div class="pb-ra-line" id="pbRaLine" style="display:none"></div>
         <div class="pb-ra-line" id="pbLoraLine" style="display:none"></div>
+        <div class="mc-box" id="mcBox">
+          <div class="mc-head"><span>멀티 캐릭터</span><button type="button" class="mc-add" id="mcAdd">+ 캐릭터 추가</button></div>
+          <div id="mcRows"></div>
+          <div class="mc-hint">이름과 <code>\( \)</code> 안에 들어갈 말을 적으면 프롬프트 끝에 <code>이름 \(말\)</code> 로 붙어요. 줄마다 캐릭터 한 명.</div>
+        </div>
         <div class="pb-free-head">
           <span>부정 프롬프트 (UC) · 블록의 UC도 여기에 들어옴</span>
           <div style="display:flex;gap:5px">
@@ -2152,6 +2167,35 @@ function addLoraTriggers(positive) {
   return add.length ? [positive, ...add].filter(Boolean).join(", ") : positive;
 }
 
+// -------- 멀티 캐릭터 칸 --------
+const MC_KEY = "mui_multichar_v1";
+let mcRows = [];
+try { const j = JSON.parse(localStorage.getItem(MC_KEY) || "[]"); if (Array.isArray(j)) mcRows = j.filter(r => r && typeof r === "object").map(r => ({ n: String(r.n || ""), d: String(r.d || "") })); } catch (_) {}
+function mcCompose() {
+  return mcRows.map(r => {
+    const n = r.n.trim(), d = r.d.trim();
+    return d ? (n ? `${n} \\(${d}\\)` : `\\(${d}\\)`) : n;
+  }).filter(Boolean).join(", ");
+}
+function mcSave() { try { localStorage.setItem(MC_KEY, JSON.stringify(mcRows)); } catch (_) {} }
+function mcRender() {
+  const box = document.getElementById("mcRows"); if (!box) return;
+  box.textContent = "";
+  mcRows.forEach((r, i) => {
+    const row = document.createElement("div"); row.className = "mc-row";
+    const n = document.createElement("input"); n.className = "mc-n"; n.placeholder = "캐릭터 이름"; n.value = r.n;
+    const d = document.createElement("textarea"); d.className = "mc-d"; d.rows = 2; d.placeholder = "\\( \\) 안에 들어갈 말 (외모·옷 태그)"; d.value = r.d;
+    const x = document.createElement("button"); x.type = "button"; x.className = "mc-x"; x.textContent = "✕"; x.title = "삭제";
+    n.oninput = () => { r.n = n.value; mcChanged(); };
+    d.oninput = () => { r.d = d.value; mcChanged(); };
+    x.onclick = () => { mcRows.splice(i, 1); mcSave(); mcRender(); mcChanged(); };
+    row.append(n, d, x); box.append(row);
+  });
+}
+function mcChanged() { mcSave(); if (typeof mcOnChange === "function") mcOnChange(); }
+document.getElementById("mcAdd").onclick = () => { mcRows.push({ n: "", d: "" }); mcSave(); mcRender(); const ins = document.querySelectorAll("#mcRows .mc-n"); if (ins.length) ins[ins.length - 1].focus(); mcChanged(); };
+mcRender();
+function mcOnChange() { try { assemblePrompt(); } catch (_) {} }
 function assemblePrompt() {
   const posParts = [];
   let activeCount = 0, ucCount = 0;
@@ -2172,6 +2216,7 @@ function assemblePrompt() {
   }
   let positive = convertArtistSyntax(posParts.join(", "));
   if (document.getElementById("optNaiConvert").checked) positive = convertNaiSyntax(positive);
+  { const mc = mcCompose(); if (mc) positive = positive ? positive + ", " + mc : mc; }
   positive = addLoraTriggers(positive);
   let turboRemoved = 0;
   if (turboStripOn()) { const r = stripQualityTags(positive); positive = r.text; turboRemoved = r.removed; }

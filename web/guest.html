@@ -51,6 +51,16 @@
   .viewer .bar { display:flex; gap:8px; padding:12px 16px calc(12px + env(safe-area-inset-bottom)); }
   .viewer .bar button, .viewer .bar a { flex:1; padding:12px; background:var(--surface-2); color:var(--text); text-align:center; text-decoration:none; border-radius:12px; font-size:14px; }
   .viewer .bar .del { color:var(--danger); }
+  .mc-box{margin:10px 0;padding:10px;border:1px solid var(--border,#3a3a44);border-radius:12px;background:var(--surface,transparent)}
+  .mc-head{display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:12px;color:var(--muted,#999);margin-bottom:6px}
+  .mc-add{flex:none;white-space:nowrap;padding:6px 10px;border-radius:8px;border:1px solid var(--border,#3a3a44);background:var(--surface-2,#2a2a33);color:var(--text,#eee);font-size:12px;cursor:pointer}
+  .mc-row{display:flex;gap:6px;align-items:flex-start;margin-bottom:6px}
+  .mc-row .mc-n{flex:0 0 28%;min-width:0}
+  .mc-row .mc-d{flex:1 1 auto;min-width:0;resize:vertical}
+  .mc-row input,.mc-row textarea{box-sizing:border-box;width:100%;padding:8px;border-radius:8px;border:1px solid var(--border,#3a3a44);background:var(--surface-2,#1e1e26);color:var(--text,#eee);font:inherit;font-size:13px}
+  .mc-row .mc-x{flex:none;padding:6px 9px;border-radius:8px;border:1px solid var(--border,#3a3a44);background:transparent;color:var(--danger,#e66);cursor:pointer;font-size:14px}
+  .mc-hint{font-size:11px;color:var(--muted,#999)}
+  .mc-hint code{font-size:11px}
   .ex { background:var(--surface); border:1px solid var(--border); border-radius:12px; padding:10px; }
   .ex-cats, .ex-blocks { display:flex; gap:6px; overflow-x:auto; padding-bottom:2px; scrollbar-width:none; }
   .ex-blocks { flex-wrap:wrap; overflow:visible; max-height:168px; overflow-y:auto; margin-top:8px; }
@@ -76,6 +86,11 @@
   <div>
     <label for="pos">프롬프트</label>
     <textarea id="pos" rows="5" placeholder="그리고 싶은 것을 태그로 적어 주세요 (두 글자부터 단부루 태그 추천)&#10;랜덤: {red|blue|green} hair — 누를 때마다 하나씩 골라요"></textarea>
+  </div>
+  <div class="mc-box" id="mcBox">
+    <div class="mc-head"><span>멀티 캐릭터</span><button type="button" class="mc-add" id="mcAdd">+ 캐릭터 추가</button></div>
+    <div id="mcRows"></div>
+    <div class="mc-hint">이름과 <code>\( \)</code> 안에 들어갈 말을 적으면 프롬프트 끝에 <code>이름 \(말\)</code> 로 붙어요. 줄마다 캐릭터 한 명.</div>
   </div>
   <div class="ex" id="exBox" style="display:none">
     <div class="ex-cats" id="exCats"></div>
@@ -285,8 +300,38 @@ function escapeHtml(t) { return String(t).replace(/[&<>"']/g, c => ({ "&": "&amp
 function setStatus(text, err) { const el = $("status"); el.textContent = text || ""; el.classList.toggle("err", !!err); }
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
+// -------- 멀티 캐릭터 칸 --------
+const MC_KEY = "mui_multichar_v1";
+let mcRows = [];
+try { const j = JSON.parse(localStorage.getItem(MC_KEY) || "[]"); if (Array.isArray(j)) mcRows = j.filter(r => r && typeof r === "object").map(r => ({ n: String(r.n || ""), d: String(r.d || "") })); } catch (_) {}
+function mcCompose() {
+  return mcRows.map(r => {
+    const n = r.n.trim(), d = r.d.trim();
+    return d ? (n ? `${n} \\(${d}\\)` : `\\(${d}\\)`) : n;
+  }).filter(Boolean).join(", ");
+}
+function mcSave() { try { localStorage.setItem(MC_KEY, JSON.stringify(mcRows)); } catch (_) {} }
+function mcRender() {
+  const box = document.getElementById("mcRows"); if (!box) return;
+  box.textContent = "";
+  mcRows.forEach((r, i) => {
+    const row = document.createElement("div"); row.className = "mc-row";
+    const n = document.createElement("input"); n.className = "mc-n"; n.placeholder = "캐릭터 이름"; n.value = r.n;
+    const d = document.createElement("textarea"); d.className = "mc-d"; d.rows = 2; d.placeholder = "\\( \\) 안에 들어갈 말 (외모·옷 태그)"; d.value = r.d;
+    const x = document.createElement("button"); x.type = "button"; x.className = "mc-x"; x.textContent = "✕"; x.title = "삭제";
+    n.oninput = () => { r.n = n.value; mcChanged(); };
+    d.oninput = () => { r.d = d.value; mcChanged(); };
+    x.onclick = () => { mcRows.splice(i, 1); mcSave(); mcRender(); mcChanged(); };
+    row.append(n, d, x); box.append(row);
+  });
+}
+function mcChanged() { mcSave(); if (typeof mcOnChange === "function") mcOnChange(); }
+document.getElementById("mcAdd").onclick = () => { mcRows.push({ n: "", d: "" }); mcSave(); mcRender(); const ins = document.querySelectorAll("#mcRows .mc-n"); if (ins.length) ins[ins.length - 1].focus(); mcChanged(); };
+mcRender();
 async function generate() {
-  const positive = $("pos").value.trim(), negative = $("neg").value.trim();
+  const mc = mcCompose();
+  let positive = $("pos").value.trim(); const negative = $("neg").value.trim();
+  if (mc) positive = positive ? positive + ", " + mc : mc;
   if (!positive) { setStatus("프롬프트를 입력하세요", true); return; }
   $("gen").disabled = true; setStatus("요청 보내는 중…");
   let job;
