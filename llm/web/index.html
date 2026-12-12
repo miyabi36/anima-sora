@@ -1,0 +1,399 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,interactive-widget=resizes-content">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#f7f9f8" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0f1716" media="(prefers-color-scheme: dark)">
+<link rel="icon" href="data:,">
+<title>Gemma 4 개인 채팅</title>
+<style>
+:root{
+  color-scheme:light dark;
+  --bg:light-dark(#f7f9f8,#0f1716);
+  --surface:light-dark(#ffffff,#172220);
+  --sunk:light-dark(#eaf1ee,#1d2b28);
+  --line:light-dark(#d5e0dc,#2b3b37);
+  --ink:light-dark(#12201d,#e3edea);
+  --soft:light-dark(#50625d,#9db2ac);
+  --accent:light-dark(#0e6b5a,#63c7b0);
+  --accent-hover:light-dark(#0a5446,#84d6c3);
+  --on-accent:light-dark(#ffffff,#06201a);
+  --danger:light-dark(#a8321f,#ff9d8c);
+  --code:light-dark(#14211f,#0a100f);
+  --code-ink:#dcebe6;
+  --shadow:0 1px 2px light-dark(#0e3a3014,#0006),0 8px 28px light-dark(#0e3a3014,#0005);
+  --sans:"Pretendard Variable",Pretendard,system-ui,"Apple SD Gothic Neo","Malgun Gothic",sans-serif;
+  --mono:ui-monospace,"Cascadia Code",Consolas,monospace;
+}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html,body{margin:0;height:100%;overflow-x:clip}
+body{display:flex;flex-direction:column;height:100dvh;background:var(--bg);color:var(--ink);
+  font:16px/1.7 var(--sans);word-break:keep-all;overflow-wrap:anywhere}
+::selection{background:var(--accent);color:var(--on-accent)}
+button,textarea{font:inherit;color:inherit}
+button{cursor:pointer;border:0;background:none;min-height:44px;border-radius:10px;padding:0 14px;
+  transition:background-color .15s,color .15s,transform .1s}
+button:active{transform:scale(.97)}
+button:disabled{opacity:.4;cursor:default;transform:none}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.col{width:100%;max-width:760px;margin:0 auto;padding-inline:16px}
+
+header{border-bottom:1px solid var(--line)}
+header .col{display:flex;align-items:center;gap:12px;min-height:60px}
+h1{font-size:17px;font-weight:600;margin:0;line-height:1.3}
+#state{margin:0;font-size:13px;color:var(--soft);line-height:1.3}
+#state[data-on="0"]{color:var(--danger)}
+.grow{flex:1;min-width:0}
+.quiet{color:var(--soft);font-size:14px;white-space:nowrap}
+.quiet:hover:enabled{background:var(--sunk);color:var(--ink)}
+.quiet.arm{color:var(--danger);font-weight:600}
+
+main{flex:1;overflow-y:auto;scrollbar-width:thin;scrollbar-color:var(--line) transparent}
+#log{display:flex;flex-direction:column;gap:24px;padding-block:28px}
+#empty{margin:auto 0;padding-block:32px}
+#empty h2{font-size:clamp(26px,6vw,34px);font-weight:600;line-height:1.3;letter-spacing:-.02em;margin:0 0 10px}
+#empty p{margin:0;color:var(--soft);max-width:34em;text-wrap:pretty}
+main>.col{min-height:100%;display:flex;flex-direction:column}
+
+.u{align-self:flex-end;max-width:min(85%,34em);background:var(--sunk);padding:10px 16px;
+  border-radius:18px 18px 6px 18px;white-space:pre-wrap}
+.u img{display:inline-block;margin-right:6px;max-width:min(240px,100%);max-height:240px;border-radius:10px;margin-bottom:6px}
+.a .body{white-space:pre-wrap}
+.a pre{background:var(--code);color:var(--code-ink);border-radius:12px;padding:14px 16px;overflow-x:auto;
+  font:14px/1.6 var(--mono);white-space:pre;word-break:normal;overflow-wrap:normal;margin:10px 0}
+.a code{font-family:var(--mono);font-size:.9em}
+.a :not(pre)>code{background:var(--sunk);padding:2px 5px;border-radius:5px}
+.a details{color:var(--soft);font-size:14px;margin-bottom:8px}
+.a summary{cursor:pointer;min-height:32px}
+.a details div{white-space:pre-wrap;background:var(--sunk);border-radius:10px;padding:10px 14px}
+.a .err{color:var(--danger)}
+.a .tools{display:flex;margin-left:-10px;margin-top:2px}
+.a .tools button{min-height:36px;font-size:13px;color:var(--soft);padding:0 10px}
+.a .tools button:hover{background:var(--sunk);color:var(--ink)}
+.wait{display:inline-block;width:16px;height:16px;border:2px solid var(--line);border-top-color:var(--accent);
+  border-radius:50%;animation:spin .8s linear infinite;vertical-align:-3px;margin-right:8px}
+@keyframes spin{to{transform:rotate(360deg)}}
+
+footer{padding-block:4px max(12px,env(safe-area-inset-bottom))}
+#composer{background:var(--surface);border:1px solid var(--line);border-radius:20px;box-shadow:var(--shadow);
+  padding:6px;transition:border-color .15s}
+#composer:focus-within,#composer.drop{border-color:var(--accent)}
+#q{display:block;width:100%;resize:none;border:0;background:none;padding:10px 12px 4px;max-height:200px;
+  field-sizing:content;caret-color:var(--accent)}
+#q:focus-visible{outline:0}
+#q::placeholder{color:var(--soft)}
+.row{display:flex;align-items:center;gap:8px}
+.icon{width:44px;padding:0;display:grid;place-items:center;flex:none}
+.icon:hover:enabled{background:var(--sunk)}
+#send{background:var(--accent);color:var(--on-accent);border-radius:14px}
+#send:hover:enabled{background:var(--accent-hover)}
+#files{display:flex;flex-wrap:wrap;gap:8px;padding:6px 8px 0}
+.chip{display:flex;align-items:center;gap:6px;background:var(--sunk);border-radius:12px;padding-left:10px;max-width:100%}
+.chip img{width:40px;height:40px;object-fit:cover;border-radius:8px;margin-left:-6px}
+.chip span{font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:14em;line-height:44px}
+.chip button{width:44px;padding:0;color:var(--soft);flex:none;display:grid;place-items:center}
+.u .names{font-size:13px;color:var(--soft)}
+#saved{margin:8px 4px 0;font-size:12px;color:var(--soft);text-align:center;line-height:1.5}
+@media (prefers-reduced-motion:reduce){*{animation-duration:3s!important;transition:none!important}}
+</style>
+</head>
+<body>
+<header>
+  <div class="col">
+    <div class="grow">
+      <h1>Gemma 4 26B</h1>
+      <p id="state" role="status">모델 확인 중</p>
+    </div>
+    <button id="clear" class="quiet" type="button">기록 삭제</button>
+  </div>
+</header>
+
+<main id="scroll">
+  <div class="col">
+    <div id="empty">
+      <h2>대화는 이 기기에만 남습니다</h2>
+      <p>서버는 내용을 저장하지 않습니다. 기록은 이 브라우저에 보관되고, 위의 기록 삭제로 언제든 지울 수 있습니다.</p>
+    </div>
+    <div id="log" aria-live="polite"></div>
+  </div>
+</main>
+
+<footer>
+  <div class="col">
+    <form id="composer">
+      <div id="files" hidden></div>
+      <textarea id="q" rows="1" aria-label="메시지" placeholder="메시지 입력" spellcheck="false"></textarea>
+      <div class="row">
+        <button id="attach" class="icon" type="button" aria-label="파일 첨부" title="파일 첨부 (이미지, PDF, 글·코드 파일)">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m21.4 11.1-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5"/></svg>
+        </button>
+        <span class="grow"></span>
+        <button id="send" class="icon" type="submit" aria-label="전송" title="전송 (Enter)">
+          <svg id="i-send" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+          <svg id="i-stop" viewBox="0 0 24 24" aria-hidden="true" hidden><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
+        </button>
+      </div>
+      <input id="pick" type="file" multiple hidden>
+    </form>
+    <p id="saved"></p>
+  </div>
+</footer>
+
+<script>
+// Conversation is saved only in this browser (localStorage). The server keeps nothing.
+const STORE = 'llm-chat-history';
+const $ = id => document.getElementById(id);
+const el = (tag, cls, text) => {
+  const d = document.createElement(tag);
+  if (cls) d.className = cls;
+  if (text !== undefined) d.textContent = text;
+  return d;
+};
+let history = [], busy = null, attached = [], reading = 0, model = 'off';
+
+const nearBottom = () => { const s = $('scroll'); return s.scrollHeight - s.scrollTop - s.clientHeight < 80; };
+const toBottom = () => { $('scroll').scrollTop = $('scroll').scrollHeight; };
+
+function refresh() {
+  $('empty').hidden = $('log').childElementCount > 0;
+  $('log').hidden = !$('empty').hidden;
+  $('clear').disabled = !history.length && !$('log').childElementCount;
+  $('saved').textContent = history.length ? `메시지 ${history.length}개가 이 브라우저에 저장됨` : '';
+  $('send').disabled = !busy && (model !== 'on' || reading > 0 || (!$('q').value.trim() && !attached.length));
+}
+function save() {
+  // Images are dropped from the saved copy: they would overflow the storage quota.
+  const slim = history.map(m => Array.isArray(m.content)
+    ? {...m, content: m.content.filter(p => p.type === 'text').map(p => p.text).join('\n\n')}
+    : m);
+  try { localStorage.setItem(STORE, JSON.stringify(slim)); }
+  catch { $('saved').textContent = '브라우저 저장 공간이 부족해 이번 대화는 저장되지 않음'; return false; }
+  return true;
+}
+
+// Fenced code, inline code and bold only. Built with DOM nodes, never innerHTML.
+function render(target, text) {
+  target.textContent = '';
+  text.split('```').forEach((part, i) => {
+    if (i % 2) {
+      const pre = el('pre');
+      pre.append(el('code', '', part.replace(/^[^\n]*\n/, '').replace(/\n$/, '')));
+      target.append(pre);
+      return;
+    }
+    part = part.replace(/^\n+|\n+$/g, '');   // the code block already has its own margin
+    for (const bit of part.split(/(`[^`\n]+`|\*\*[^*\n]+\*\*)/)) {
+      if (bit.startsWith('`') && bit.length > 1) target.append(el('code', '', bit.slice(1, -1)));
+      else if (bit.startsWith('**') && bit.length > 4) target.append(el('strong', '', bit.slice(2, -2)));
+      else if (bit) target.append(bit);
+    }
+  });
+}
+function userBubble(text, images = [], names = []) {
+  const d = el('div', 'u');
+  for (const src of images) { const i = el('img'); i.src = src; i.alt = '보낸 이미지'; d.append(i); }
+  if (names.length) d.append(el('div', 'names', '첨부: ' + names.join(', ')));
+  d.append(text);
+  $('log').append(d);
+}
+function answerBox() {
+  const box = el('div', 'a');
+  const think = el('details'), thought = el('div');
+  think.append(el('summary', '', '생각 과정'), thought);
+  think.hidden = true;
+  const body = el('div', 'body'), err = el('div', 'err'), tools = el('div', 'tools');
+  const copy = el('button', '', '복사');
+  copy.type = 'button';
+  tools.append(copy);
+  tools.hidden = true;
+  box.append(think, body, err, tools);
+  $('log').append(box);
+  return {box, think, thought, body, err, tools, copy};
+}
+function finish(ui, text) {
+  render(ui.body, text);
+  ui.tools.hidden = !text;
+  ui.copy.onclick = async () => {
+    try { await navigator.clipboard.writeText(text); ui.copy.textContent = '복사됨'; }
+    catch { ui.copy.textContent = '복사 실패'; }
+    setTimeout(() => ui.copy.textContent = '복사', 1500);
+  };
+}
+
+const MAX_CHARS = 60000;   // the model reads 32k tokens at once
+const readURL = f => new Promise((ok, no) => {
+  const r = new FileReader();
+  r.onload = () => ok(r.result); r.onerror = no; r.readAsDataURL(f);
+});
+async function readOne(f) {
+  if (f.type.startsWith('image/')) return {name: f.name, image: await readURL(f)};
+  if (f.type === 'application/pdf' || /\.pdf$/i.test(f.name)) {
+    const res = await fetch('extract', {method: 'POST', body: f, cache: 'no-store'});
+    if (!res.ok) throw new Error('PDF 글자를 읽지 못함');
+    const text = (await res.json()).text.trim();
+    if (!text) throw new Error('글자가 없는 PDF(스캔본)는 페이지를 이미지로 올려 주세요');
+    return {name: f.name, text};
+  }
+  const bytes = new Uint8Array(await f.arrayBuffer());
+  if (bytes.includes(0)) throw new Error('읽을 수 없는 형식 (이미지, PDF, 글·코드 파일만 가능)');
+  try { return {name: f.name, text: new TextDecoder('utf-8', {fatal: true}).decode(bytes)}; }
+  catch { return {name: f.name, text: new TextDecoder('euc-kr').decode(bytes)}; }
+}
+function showFiles() {
+  $('files').textContent = '';
+  for (const a of attached) {
+    const chip = el('div', 'chip'), x = el('button', '', '×');
+    if (a.image) { const i = el('img'); i.src = a.image; i.alt = ''; chip.append(i); }
+    chip.append(el('span', '', a.name));
+    x.type = 'button'; x.setAttribute('aria-label', a.name + ' 빼기');
+    x.onclick = () => { attached = attached.filter(b => b !== a); showFiles(); };
+    chip.append(x);
+    $('files').append(chip);
+  }
+  if (reading) $('files').append(el('div', 'chip', '파일 읽는 중'));
+  $('files').hidden = !attached.length && !reading;
+  refresh();
+}
+async function addFiles(list) {
+  const problems = [];
+  for (const f of [...list]) {
+    reading++; showFiles();
+    try {
+      const a = await readOne(f);
+      const used = attached.reduce((n, b) => n + (b.text?.length || 0), 0);
+      if (a.text && used + a.text.length > MAX_CHARS) throw new Error('너무 길어서 못 올림 (글자 파일은 합쳐서 6만 자까지)');
+      attached.push(a);
+    } catch (e) { problems.push(`${f.name}: ${e.message}`); }
+    reading--; showFiles();
+  }
+  $('pick').value = '';
+  if (problems.length) $('saved').textContent = problems.join(' / ');
+}
+function setBusy(controller) {
+  busy = controller;
+  $('i-send').toggleAttribute('hidden', !!busy);
+  $('i-stop').toggleAttribute('hidden', !busy);
+  $('send').setAttribute('aria-label', busy ? '중지' : '전송');
+  $('send').title = busy ? '중지' : '전송 (Enter)';
+}
+
+async function send() {
+  const text = $('q').value.trim(), files = attached;
+  if ((!text && !files.length) || reading || model !== 'on') return;
+  const names = files.map(a => a.name);
+  const parts = [
+    ...files.filter(a => a.text).map(a => ({type: 'text', text: `[파일: ${a.name}]\n${a.text}`})),
+    ...files.filter(a => a.image).map(a => ({type: 'image_url', image_url: {url: a.image}})),
+    ...(text ? [{type: 'text', text}] : [])
+  ];
+  history.push(files.length ? {role: 'user', content: parts, shown: text, names} : {role: 'user', content: text});
+  userBubble(text, files.filter(a => a.image).map(a => a.image), names);
+  $('q').value = ''; attached = []; showFiles();
+  const ui = answerBox();
+  ui.body.append(el('span', 'wait'), '답변 준비 중');
+  const controller = new AbortController();
+  setBusy(controller);
+  refresh(); toBottom();
+
+  let answer = '', thought = '', problem = '';
+  try {
+    const res = await fetch('v1/chat/completions', {
+      method: 'POST', signal: controller.signal, cache: 'no-store',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({messages: history.map(({role, content}) => ({role, content})), stream: true, cache_prompt: false})
+    });
+    if (res.status === 401) throw new Error('로그인이 풀렸습니다. 새로고침해서 다시 로그인하세요.');
+    if (!res.ok) throw new Error(`서버가 요청을 거절했습니다 (HTTP ${res.status}). 잠시 뒤 다시 보내세요.`);
+    const reader = res.body.getReader(), dec = new TextDecoder();
+    let buf = '';
+    for (;;) {
+      const {value, done} = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, {stream: true});
+      const lines = buf.split('\n'); buf = lines.pop();
+      const stick = nearBottom();
+      for (const line of lines) {
+        if (!line.startsWith('data: ') || line.includes('[DONE]')) continue;
+        const delta = JSON.parse(line.slice(6)).choices?.[0]?.delta || {};
+        if (delta.reasoning_content) {
+          thought += delta.reasoning_content;
+          ui.think.hidden = false; ui.thought.textContent = thought;
+        }
+        if (delta.content) { answer += delta.content; ui.body.textContent = answer; }
+      }
+      if (stick) toBottom();
+    }
+  } catch (e) {
+    if (e.name !== 'AbortError')
+      problem = e instanceof TypeError ? '서버에 연결할 수 없습니다. 주소와 인터넷 연결을 확인하세요.' : e.message;
+  }
+  setBusy(null);
+  finish(ui, answer);
+  ui.err.textContent = problem;
+  if (answer) {
+    history.push({role: 'assistant', content: answer});
+  } else {
+    history.pop();
+    if (!$('q').value) $('q').value = text;   // keep the message and files so they can be resent
+    if (!attached.length) { attached = files; showFiles(); }
+    if (!problem) ui.body.textContent = '중지됨';
+  }
+  const ok = save();
+  if (ok) refresh();
+}
+
+$('composer').onsubmit = e => { e.preventDefault(); busy ? busy.abort() : send(); };
+$('q').oninput = refresh;
+$('q').onkeydown = e => {
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!busy) send(); }
+};
+$('attach').onclick = () => $('pick').click();
+$('pick').onchange = () => addFiles($('pick').files);
+$('q').onpaste = e => { const f = e.clipboardData.files; if (f.length) { e.preventDefault(); addFiles(f); } };
+$('composer').ondragover = e => { e.preventDefault(); $('composer').classList.add('drop'); };
+$('composer').ondragleave = () => $('composer').classList.remove('drop');
+$('composer').ondrop = e => { e.preventDefault(); $('composer').classList.remove('drop'); addFiles(e.dataTransfer.files); };
+let armed = 0;
+function disarm() { clearTimeout(armed); armed = 0; $('clear').classList.remove('arm'); $('clear').textContent = '기록 삭제'; }
+$('clear').onclick = () => {
+  if (!armed) {
+    $('clear').classList.add('arm'); $('clear').textContent = '한 번 더 눌러 삭제';
+    armed = setTimeout(disarm, 3000);
+    return;
+  }
+  disarm(); busy?.abort();
+  history = []; localStorage.removeItem(STORE); $('log').textContent = ''; refresh();
+};
+
+// Every open page pings. The server starts the model on a ping and stops it after 5 minutes without one.
+const LABEL = {on: '모델 켜짐', starting: '모델 켜는 중 (1분 안팎)', off: '모델 꺼져 있음', error: '모델을 켜지 못함'};
+let timer = 0;
+async function ping() {
+  clearTimeout(timer);
+  let data = null;
+  try {
+    const res = await fetch('ping', {method: 'POST', cache: 'no-store'});
+    if (res.ok) data = await res.json();
+  } catch {}
+  model = data ? data.state : 'down';
+  $('state').dataset.on = data && !data.error ? '1' : '0';
+  $('state').textContent = data ? data.error || LABEL[data.state] : '서버에 연결되지 않음';
+  refresh();
+  timer = setTimeout(ping, model === 'on' ? 20000 : model === 'starting' ? 2000 : 10000);
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden) ping(); });
+
+try { history = JSON.parse(localStorage.getItem(STORE)) || []; } catch { history = []; }
+for (const m of history) {
+  if (m.role === 'user') userBubble(m.shown ?? m.content, [], m.names);
+  else finish(answerBox(), m.content);
+}
+refresh(); toBottom(); ping();
+</script>
+</body>
+</html>

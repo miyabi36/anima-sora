@@ -22,7 +22,7 @@ import re
 import tempfile
 import zipfile
 from pathlib import Path
-from aiohttp import web
+from aiohttp import web, ClientSession, ClientTimeout
 
 import folder_paths
 import nodes
@@ -2061,6 +2061,89 @@ def _run_sora_inference(img_bytes: bytes, threshold: float = 0.35) -> list[dict]
     return detections[:24]
 
 
+# ----- 로컬 Gemma (~/llm 의 gateway.py): 레퍼런스 태그 추출·캐릭터 조사를 API 키 없이 처리, /llm/ 채팅 화면 중계 -----
+LLM_DIR = Path.home() / "llm"
+LLM_URL = "http://127.0.0.1:8090"
+
+
+def _local_llm_installed():
+    return (LLM_DIR / "gateway.py").is_file() and any((LLM_DIR / "models").glob("*.gguf"))
+
+
+def _llm_start_gateway():
+    subprocess.run(["bash", str(LLM_DIR / "llm.sh"), "start"], stdin=subprocess.DEVNULL,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+
+
+def _llm_http(path, data, timeout):
+    req = urllib.request.Request(LLM_URL + path, data=data, headers={"Content-Type": "application/json"}, method="POST")
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+async def _local_llm(content):
+    """content = OpenAI 형식 메시지 내용. 모델이 아직 올라오는 중이면 {"status": "starting"}."""
+    if not _local_llm_installed():
+        return web.json_response({"error": "이 서버에는 로컬 모델이 설치돼 있지 않습니다. (설치 스크립트에서 'Gemma 챗봇' 선택)"}, status=400)
+
+    def _call():
+        try:
+            st = _llm_http("/ping", b"", 10)
+        except OSError:
+            _llm_start_gateway()
+            st = _llm_http("/ping", b"", 10)
+        if st.get("error"):
+            return {"error": st["error"]}
+        if st.get("state") != "on":
+            return {"status": "starting"}
+        res = _llm_http("/v1/chat/completions", json.dumps({
+            "messages": [{"role": "user", "content": content}],
+            "temperature": 0.2,
+            "max_tokens": 1500,
+            "chat_template_kwargs": {"enable_thinking": False},
+        }).encode("utf-8"), 90)
+        text = (res["choices"][0]["message"].get("content") or "").strip()
+        return {"status": "ok", "text": text} if text else {"error": "로컬 모델 응답이 비어 있습니다."}
+
+    try:
+        out = await asyncio.to_thread(_call)
+    except Exception as exc:
+        return web.json_response({"error": f"로컬 모델 오류: {exc}"}, status=500)
+    return web.json_response(out, status=503 if out.get("error") else 200)
+
+
+@routes.get("/llm")
+async def llm_page_redirect(request: web.Request) -> web.Response:
+    raise web.HTTPFound("llm/")
+
+
+@routes.route("*", "/llm/{tail:.*}")
+async def llm_proxy(request: web.Request) -> web.StreamResponse:
+    tail = request.match_info["tail"]
+    if tail not in ("", "index.html", "status", "ping", "extract", "v1/chat/completions"):
+        return web.Response(status=404)
+    if not _local_llm_installed():
+        return web.Response(status=404, text="local model is not installed")
+    body = await request.read()
+    out = None
+    for attempt in (1, 2):
+        try:
+            async with ClientSession(timeout=ClientTimeout(total=None, sock_connect=5, sock_read=600)) as session:
+                async with session.request(request.method, f"{LLM_URL}/{tail}", data=body or None,
+                                           headers={"Content-Type": request.content_type}) as res:
+                    out = web.StreamResponse(status=res.status, headers={
+                        "Content-Type": res.headers.get("Content-Type", "application/json"), "Cache-Control": "no-store"})
+                    await out.prepare(request)
+                    async for chunk in res.content.iter_any():
+                        await out.write(chunk)
+                    return out
+        except OSError:
+            if out is not None or attempt == 2:
+                break
+            await asyncio.to_thread(_llm_start_gateway)
+    return out if out is not None else web.Response(status=502, text="local model gateway is not running")
+
+
 @routes.post("/mobile_api/gemini_char")
 async def gemini_character_lookup(request: web.Request) -> web.Response:
     """Proxy Google AI Gemini API call with Google Search grounding (API key is never written to disk)."""
@@ -2069,6 +2152,8 @@ async def gemini_character_lookup(request: web.Request) -> web.Response:
         api_key = (body.get("api_key") or "").strip()
         prompt = (body.get("prompt") or "").strip()
         model = (body.get("model") or "gemini-2.5-flash").strip()
+        if model == "local" and prompt:
+            return await _local_llm(prompt)
         if not api_key:
             return web.json_response({"error": "설정 탭에서 Google AI API 키를 먼저 입력하세요."}, status=400)
         if not prompt:
@@ -2499,7 +2584,7 @@ async def reference_extract_and_stage(request: web.Request) -> web.Response:
         Image.open(io.BytesIO(raw_bytes)).convert("RGB").save(in_dir / ref_name, format="PNG")
 
         tags_text = ""
-        if api_key:
+        if api_key or model == "local":
             mime = "image/png"
             if "jpeg" in header or "jpg" in header:
                 mime = "image/jpeg"
@@ -2514,6 +2599,18 @@ async def reference_extract_and_stage(request: web.Request) -> web.Response:
                 f"Analyze this anime character image and output ONLY comma-separated Danbooru tags (use spaces instead of underscores) "
                 f"describing {scope_desc}. Output raw comma-separated English tags only with no explanation."
             )
+            if model == "local":
+                im = Image.open(io.BytesIO(raw_bytes)).convert("RGB")
+                im.thumbnail((1536, 1536))
+                buf = io.BytesIO()
+                im.save(buf, format="PNG")
+                png = base64.b64encode(buf.getvalue()).decode("ascii")
+                res = await _local_llm([{"type": "text", "text": prompt},
+                                        {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{png}"}}])
+                out = json.loads(res.text)
+                if out.get("status") != "ok":
+                    return res
+                return web.json_response({"status": "ok", "input_name": ref_name, "tags": out["text"]})
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
             payload = json.dumps({
                 "contents": [{
@@ -2566,6 +2663,7 @@ async def get_bootstrap(request: web.Request) -> web.Response:
             "tag_count": len(db),
             "tag_source": _TAG_DB_SOURCE,
             "gdrive_outputs": bool(os.environ.get("ANIMA_GDRIVE_OUTPUTS", "").strip()),
+            "local_llm": _local_llm_installed(),
         },
         "presets": _load_presets(),
     })

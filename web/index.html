@@ -961,10 +961,11 @@ monochrome, greyscale, sepia, comic, western comics, (anime screenshot:0.65), cg
           <input type="password" id="inpGeminiKey" placeholder="AIza..." oninput="saveGeminiSettings()" />
         </label>
         <label class="field">
-          <span>Gemini 모델</span>
+          <span>AI 모델 (레퍼런스·캐릭터 조사)</span>
           <select id="selGeminiModel" onchange="saveGeminiSettings()">
             <option value="gemini-2.5-flash" selected>gemini-2.5-flash (빠름 · 웹검색 지원)</option>
             <option value="gemini-2.5-pro">gemini-2.5-pro (정밀)</option>
+            <option value="local" id="optLocalLlm" hidden disabled>로컬 Gemma (API 키 불필요)</option>
           </select>
         </label>
       </div>
@@ -1348,7 +1349,7 @@ monochrome, greyscale, sepia, comic, western comics, (anime screenshot:0.65), cg
         <input type="text" id="aiCharInput" placeholder="캐릭터 이름 (예: 마키마)" style="padding:6px 8px;font-size:12px" />
       </div>
       <div class="row-2" style="margin-bottom:10px">
-        <button class="mini-btn accent" id="btnGeminiLookup" onclick="runGeminiCharLookup()">Gemini 바로 조사</button>
+        <button class="mini-btn accent" id="btnGeminiLookup" onclick="runGeminiCharLookup()">AI 바로 조사</button>
         <button class="mini-btn" onclick="copyAiPromptTemplate()">지시문 복사</button>
       </div>
 
@@ -4653,8 +4654,27 @@ function loadGeminiSettings() {
     const d = JSON.parse(localStorage.getItem(GEMINI_LS) || "null");
     if (!d) return;
     if (d.key) document.getElementById("inpGeminiKey").value = d.key;
-    if (d.model) document.getElementById("selGeminiModel").value = d.model;
+    if (d.model && (d.model !== "local" || state.capabilities.local_llm)) document.getElementById("selGeminiModel").value = d.model;
   } catch (_) {}
+}
+/* 서버에 로컬 Gemma 가 깔려 있으면 선택지를 켜고, 저장해 둔 API 키가 없으면 로컬을 기본으로 */
+function setupLocalLlm() {
+  if (!state.capabilities.local_llm) return;
+  const opt = document.getElementById("optLocalLlm");
+  opt.hidden = false; opt.disabled = false;
+  let saved = null;
+  try { saved = JSON.parse(localStorage.getItem(GEMINI_LS) || "null"); } catch (_) {}
+  if (!saved || (!saved.key && saved.model !== "local")) document.getElementById("selGeminiModel").value = "local";
+}
+/* 로컬 모델은 처음 켜질 때 1~2분 걸리므로, 준비될 때까지 다시 묻는다 */
+async function postAi(path, body, btn) {
+  for (let i = 0; i < 80; i++) {
+    const data = await postJson(path, body);
+    if (data.status !== "starting") return data;
+    if (btn) btn.textContent = "모델 켜는 중";
+    await new Promise(r => setTimeout(r, 3000));
+  }
+  throw new Error("로컬 모델이 켜지지 않았습니다");
 }
 function geminiCfg() {
   return {
@@ -4669,16 +4689,17 @@ async function runGeminiCharLookup() {
   const charName = (document.getElementById("aiCharInput")?.value || "").trim();
   if (!charName) { toast("캐릭터 이름을 입력하세요"); return; }
   const cfg = geminiCfg();
-  if (!cfg.api_key) { toast("설정 탭에서 Gemini API 키를 먼저 입력하세요"); return; }
+  if (cfg.model !== "local" && !cfg.api_key) { toast("설정 탭에서 Gemini API 키를 먼저 입력하세요"); return; }
   const btn = document.getElementById("btnGeminiLookup");
   const label = btn.textContent;
   btn.disabled = true; btn.textContent = "조사 중";
   try {
     const prompt = AI_CHAR_INSTRUCTION.replace("[작품 이름]", work || "(작품 미상)").replace("[캐릭터 이름]", charName);
-    const data = await postJson("/mobile_api/gemini_char", { ...cfg, prompt });
+    const data = await postAi("/mobile_api/gemini_char", { ...cfg, prompt }, btn);
     document.getElementById("aiPasteBox").value = data.text || "";
     if (data.text) parseAiAnswer();
-  } catch (e) { toast("Gemini 조사 실패: " + e.message); }
+    if (cfg.model === "local") toast("로컬 모델은 웹검색이 없어요. 태그를 확인하세요");
+  } catch (e) { toast("AI 조사 실패: " + e.message); }
   btn.disabled = false; btn.textContent = label;
 }
 
@@ -4714,12 +4735,12 @@ async function onRefFileSelected(ev) {
 async function extractRefTags(includeOutfit) {
   if (!refState.dataUrl) { toast("레퍼런스 그림을 먼저 선택하세요"); return; }
   const cfg = geminiCfg();
-  if (!cfg.api_key) { toast("설정 탭에서 Gemini API 키를 먼저 입력하세요"); return; }
+  if (cfg.model !== "local" && !cfg.api_key) { toast("설정 탭에서 Gemini API 키를 먼저 입력하세요"); return; }
   const btn = document.getElementById(includeOutfit ? "btnRefExtAll" : "btnRefExtLook");
   const label = btn.textContent;
   btn.disabled = true; btn.textContent = "추출 중";
   try {
-    const data = await postJson("/mobile_api/reference/extract", { image_data_url: refState.dataUrl, include_outfit: !!includeOutfit, ...cfg });
+    const data = await postAi("/mobile_api/reference/extract", { image_data_url: refState.dataUrl, include_outfit: !!includeOutfit, ...cfg }, btn);
     refState.stagedInputName = data.input_name || refState.stagedInputName;
     const tags = (data.tags || "").replace(/\s*\n+\s*/g, ", ").trim();
     if (!tags) throw new Error("추출된 태그가 없습니다");
@@ -4956,7 +4977,7 @@ async function bootstrap() {
 
     try { const k = localStorage.getItem("anima_sora_civitai_key"); if (k) document.getElementById("loraCivitaiKey").value = k; } catch (_) {}
     applyBatchMax();
-    restoreLoras(); renderWizardSteps(); renderBlocks(); renderLoras(); assemblePrompt(); restoreDraftPrompts(); migrateInlineOnce(); autoGrowPrompt(); loadFnameSettings(); loadGeminiSettings(); ["optRefActive", "optRefLikeness"].forEach(id => { const e = document.getElementById(id); if (e) e.checked = false; }); updateRefButton(); assemblePrompt(); connectWebSocket(); syncEmptyFrame(); fillFreeBlockCats(); gauthRefresh(); raInit(); loadOptToggle();
+    restoreLoras(); renderWizardSteps(); renderBlocks(); renderLoras(); assemblePrompt(); restoreDraftPrompts(); migrateInlineOnce(); autoGrowPrompt(); loadFnameSettings(); setupLocalLlm(); loadGeminiSettings(); ["optRefActive", "optRefLikeness"].forEach(id => { const e = document.getElementById(id); if (e) e.checked = false; }); updateRefButton(); assemblePrompt(); connectWebSocket(); syncEmptyFrame(); fillFreeBlockCats(); gauthRefresh(); raInit(); loadOptToggle();
   } catch (e) {
     setStatus("err", "서버 연결 실패"); toast("초기화 실패");
   }
