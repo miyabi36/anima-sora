@@ -3143,7 +3143,7 @@ def _guest_model() -> str | None:
 
 
 def _guest_clean_prompt(text: str, strip_quality: bool) -> str:
-    text = str(text or "")[:2000].replace("\r", " ")
+    text = str(text or "").replace("\r", " ")
     parts = [t.strip() for t in text.replace("\n", ",").split(",")]
     return ", ".join(t for t in parts if t and not (strip_quality and _GUEST_QUALITY_RE.match(t)))
 
@@ -3233,7 +3233,7 @@ def _guest_dp_expand(text: str, rng, depth: int = 0) -> str:
 
 
 def _guest_dynamic(text: str, rng) -> str:
-    t = _guest_dp_expand(str(text or "")[:2000], rng)
+    t = _guest_dp_expand(str(text or ""), rng)
     t = re.sub(r"(\s*,){2,}\s*", ", ", t)           # 빈 칸이 남아 ", ," 가 되는 것 정리
     return re.sub(r"^[\s,]+|[\s,]+$", "", t)
 

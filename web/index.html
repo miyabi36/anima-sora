@@ -2625,7 +2625,7 @@ function saveBlockFromModal() {
     const nb = { id: "b_" + Date.now(), label, tags, uc, landscape_tags, active: true, fav: false, weight: 1.0 };
     const sn = document.getElementById("editBlockLoraSave").checked ? currentLoraSnapshot() : [];
     if (sn.length) nb.loras = sn;
-    cat.blocks.push(nb);
+    cat.blocks.unshift(nb);
   }
   closeBlockEditor();
   renderWizardSteps(); renderBlocks(); assemblePrompt(); persistPresets();
