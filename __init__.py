@@ -2635,9 +2635,40 @@ async def canvas_erase_watermark(request: web.Request) -> web.Response:
         return web.json_response({"error": str(exc)}, status=500)
 
 
+_REF_RULES = (
+    " Describe only what is actually visible and do not invent details. "
+    "If the image contains nudity or sexual content, leave those aspects out of the description. "
+    "Output the prompt only: no headings, labels, bullet points, markdown or explanations."
+)
+REF_FULL_PROMPT = (
+    "Write a text-to-image prompt that recreates this anime illustration as faithfully as possible.\n"
+    "First, one line of comma-separated Danbooru tags (spaces instead of underscores) covering: number of people, "
+    "character and series name only if you are certain, hair, eyes, face, every piece of clothing with its colour, accessories, "
+    "expression, pose and gesture, held objects, framing and camera angle, location, background objects, time of day, weather, "
+    "lighting, colour palette and art style.\n"
+    "Then 5 to 10 detailed English sentences, each on its own line and ending with a period, that describe the whole scene: "
+    "where each person is in the frame, what each one is doing and how their body, head and hands are placed, "
+    "how the clothing falls, what is in the foreground, middle and background, where the light comes from, and the overall mood."
+    + _REF_RULES
+)
+REF_LOOK_PROMPT = (
+    "Describe only the character in this anime illustration so the same character can be drawn in another scene.\n"
+    "First, one line of comma-separated Danbooru tags (spaces instead of underscores) covering: hair length, style and colour, bangs, "
+    "eye colour and shape, hair accessories, animal ears, horns or wings, facial markings, and every piece of clothing with its colour.\n"
+    "Then 2 to 4 English sentences, each on its own line and ending with a period, describing the distinctive design details. "
+    "Do not describe pose, expression or background."
+    + _REF_RULES
+)
+
+
+def _clean_ref(text):
+    lines = [l.strip() for l in (text or "").replace("```", "\n").split("\n")]
+    return "\n".join(l for l in lines if l and not l.startswith("#") and not l.endswith(":"))
+
+
 @routes.post("/mobile_api/reference/extract")
 async def reference_extract_and_stage(request: web.Request) -> web.Response:
-    """Upload 1 reference image -> save to ComfyUI/input/ for likeness i2i + optionally extract appearance/outfit tags via Gemini Vision."""
+    """Upload 1 reference image -> save to ComfyUI/input/ for likeness i2i + optionally optionally turn it into a prompt with a vision model."""
     try:
         from PIL import Image
 
@@ -2664,15 +2695,7 @@ async def reference_extract_and_stage(request: web.Request) -> web.Response:
                 mime = "image/jpeg"
             elif "webp" in header:
                 mime = "image/webp"
-            scope_desc = (
-                "hair length, hairstyle, hair color, bangs, eye color, eye shape, hair accessories, animal ears/horns/wings, neckwear, AND the character's outfit/clothing details"
-                if include_outfit else
-                "ONLY hair length, hairstyle, hair color, bangs, eye color, eye shape, hair accessories, animal ears/horns/wings, facial markings, neckwear (DO NOT include outfit, pose, expression, or background)"
-            )
-            prompt = (
-                f"Analyze this anime character image and output ONLY comma-separated Danbooru tags (use spaces instead of underscores) "
-                f"describing {scope_desc}. Output raw comma-separated English tags only with no explanation."
-            )
+            prompt = REF_FULL_PROMPT if body.get("scope") == "full" else REF_LOOK_PROMPT
             if model.startswith("local"):
                 im = Image.open(io.BytesIO(raw_bytes)).convert("RGB")
                 im.thumbnail((1536, 1536))
@@ -2684,7 +2707,7 @@ async def reference_extract_and_stage(request: web.Request) -> web.Response:
                 out = json.loads(res.text)
                 if out.get("status") != "ok":
                     return res
-                return web.json_response({"status": "ok", "input_name": ref_name, "tags": out["text"]})
+                return web.json_response({"status": "ok", "input_name": ref_name, "tags": _clean_ref(out["text"])})
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
             payload = json.dumps({
                 "contents": [{
@@ -2697,12 +2720,12 @@ async def reference_extract_and_stage(request: web.Request) -> web.Response:
 
             def _call():
                 req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"}, method="POST")
-                with urllib.request.urlopen(req, timeout=45) as resp:
+                with urllib.request.urlopen(req, timeout=90) as resp:
                     return json.loads(resp.read().decode("utf-8"))
 
             res_json = await asyncio.to_thread(_call)
             parts = (res_json.get("candidates") or [{}])[0].get("content", {}).get("parts", [])
-            tags_text = " ".join(p.get("text", "") for p in parts if p.get("text")).strip()
+            tags_text = _clean_ref("".join(p.get("text", "") for p in parts))
 
         return web.json_response({"status": "ok", "input_name": ref_name, "tags": tags_text})
     except Exception as exc:

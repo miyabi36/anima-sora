@@ -128,6 +128,13 @@ class Optimizer:
         if first_line in ("ye-pop", "deviantart"):
             return {"positive": positive, "negative": negative, "changes": ["데이터셋 태그 프롬프트라 그대로 둠"], "hints": []}
 
+        # 문장 줄(자연어)은 쉼표에서 쪼개지 않고 그대로 뒤에 붙인다
+        prose, tag_lines = [], []
+        for line in pos.split("\n"):
+            s = line.strip()
+            (prose if s.endswith(".") and s[:1].isupper() and len(s.split()) >= 5 else tag_lines).append(line)
+        pos = "\n".join(tag_lines)
+
         groups = {k: [] for k in ("meta", "count", "character", "series", "artist", "general")}
         seen = set()
         added_at = 0
@@ -225,4 +232,6 @@ class Optimizer:
             hints.append("Turbo 모델 권장 설정: 8 steps · CFG 1 · euler · simple (shift 3 기본값). 12~16 steps로 올리면 디테일이 무너집니다")
         if not any(key_of(t) in SAFETY for t in groups["meta"]):
             hints.append("세이프티 태그(safe/sensitive/nsfw/explicit)가 없습니다. 가이드 권장 앞머리는 safe를 포함합니다")
+        if prose:
+            new_pos = "\n".join([new_pos] + [s.strip() for s in prose])
         return {"positive": new_pos, "negative": ", ".join(neg_toks), "changes": changes, "hints": hints}

@@ -1475,18 +1475,12 @@ monochrome, greyscale, sepia, comic, western comics, (anime screenshot:0.65), cg
          style="min-height:140px;border:1px dashed var(--border-strong);border-radius:var(--r-md);display:flex;align-items:center;justify-content:center;cursor:pointer;overflow:hidden;margin-bottom:10px;background:var(--surface-2)">
       <span style="font-size:13px;color:var(--muted)">여기를 눌러 레퍼런스 그림 1장 선택</span>
     </div>
-    <div class="row-2" style="margin-bottom:10px">
-      <button class="mini-btn accent" style="height:34px" id="btnRefExtLook" onclick="extractRefTags(false)">외형 태그만 추출</button>
-      <button class="mini-btn" style="height:34px" id="btnRefExtAll" onclick="extractRefTags(true)">외형 + 의상 추출</button>
+    <div class="row-2" style="margin-bottom:6px">
+      <button class="mini-btn accent" style="height:34px" id="btnRefExtAll" onclick="extractRefPrompt('full')">그림 전체를 프롬프트로</button>
+      <button class="mini-btn" style="height:34px" id="btnRefExtLook" onclick="extractRefPrompt('look')">캐릭터(외형·의상)만</button>
     </div>
-    <label class="field">
-      <span>추출된 레퍼런스 외형 태그 (활성 시 프롬프트에 자동 포함)</span>
-      <textarea id="refTagsBox" placeholder="Gemini API로 자동 추출되거나 직접 수정할 수 있습니다" oninput="assemblePrompt()"></textarea>
-    </label>
-    <div class="toggle-row">
-      <span>레퍼런스 태그 프롬프트에 적용</span>
-      <input type="checkbox" id="optRefActive" autocomplete="off" onchange="onRefToggleChange()" />
-    </div>
+    <div style="font-size:12px;color:var(--muted);margin-bottom:10px">결과는 프롬프트 칸에 들어갑니다. 전체는 칸 내용을 바꾸고, 캐릭터만은 앞에 덧붙입니다.
+      <button class="mini-btn" id="btnRefUndo" onclick="undoRefPrompt()" hidden>되돌리기</button></div>
     <div class="toggle-row">
       <span>그림 닮음 유지 (레퍼런스 이미지 기반 i2i 생성)</span>
       <input type="checkbox" id="optRefLikeness" autocomplete="off" onchange="onRefToggleChange()" />
@@ -2222,10 +2216,6 @@ function mcOnChange() { try { assemblePrompt(); } catch (_) {} }
 function assemblePrompt() {
   const posParts = [];
   let activeCount = 0, ucCount = 0;
-  if (document.getElementById("optRefActive")?.checked) {
-    const rt = (document.getElementById("refTagsBox")?.value || "").trim();
-    if (rt) posParts.push(rt);
-  }
   for (const cat of state.presets.categories) for (const b of cat.blocks) if (b.active) { activeCount++; if ((b.uc || "").trim()) ucCount++; }
   // 블록 태그는 고를 때 이미 프롬프트 칸에 들어가 있다 → 칸 내용이 곧 프롬프트
   const direct = (document.getElementById("freePositive")?.value || "").trim();
@@ -2777,12 +2767,8 @@ function renderSavedSets() {
         if (mergedDirect) appendSegment(document.getElementById("freePositive"), mergedDirect);
       }
       afterInlineChange();
-      fillKeep("refTagsBox", s.ref_tags);
       if (typeof s.wc_prefix === "string" && s.wc_prefix.trim()) { fillKeep("wcExtraPrefix", s.wc_prefix); wcState.extraPrefix = s.wc_prefix; }
       if (typeof s.wc_suffix === "string" && s.wc_suffix.trim()) { fillKeep("wcExtraSuffix", s.wc_suffix); wcState.extraSuffix = s.wc_suffix; }
-      if (typeof s.ref_active === "boolean" && document.getElementById("optRefActive") && s.ref_tags && s.ref_tags.trim()) {
-        document.getElementById("optRefActive").checked = s.ref_active;
-      }
       if (typeof s.wc_template === "string" && s.wc_template.trim()) {
         const wcEl = document.getElementById("wcTemplateOut");
         if (wcEl) {
@@ -2830,8 +2816,6 @@ function currentSetSnapshot() {
     wc_template: document.getElementById("wcTemplateOut")?.value || "",
     wc_prefix: document.getElementById("wcExtraPrefix")?.value || "",
     wc_suffix: document.getElementById("wcExtraSuffix")?.value || "",
-    ref_tags: document.getElementById("refTagsBox")?.value || "",
-    ref_active: !!document.getElementById("optRefActive")?.checked,
     opt_dp_random: !!document.getElementById("optDpRandom")?.checked,
     opt_nai_convert: !!document.getElementById("optNaiConvert")?.checked,
     opt_replace_underscore: !!document.getElementById("optReplaceUnderscore")?.checked,
@@ -4649,7 +4633,7 @@ async function runSoraInpaint() {
 }
 
 const DRAFT_LS = "anima_sora_prompt_draft_v1";
-const DRAFT_FIELDS = ["freePositive", "negativePrompt", "refTagsBox", "wcExtraPrefix", "wcExtraSuffix"];
+const DRAFT_FIELDS = ["freePositive", "negativePrompt", "wcExtraPrefix", "wcExtraSuffix"];
 let draftTimer = null;
 let draftRestored = false;   // 복원 끝나기 전에 빈 칸으로 덮어쓰지 않도록
 function saveDraftPrompts() {
@@ -4768,7 +4752,7 @@ const refState = { dataUrl: "", stagedInputName: "" };
 function openRefModal() { document.getElementById("refModal").classList.add("show"); }
 function closeRefModal() { document.getElementById("refModal").classList.remove("show"); }
 function updateRefButton() {
-  const on = document.getElementById("optRefActive")?.checked || document.getElementById("optRefLikeness")?.checked;
+  const on = document.getElementById("optRefLikeness")?.checked;
   const b = document.getElementById("btnRefMode");
   if (!b) return;
   b.textContent = on ? "레퍼런스 켜짐" : "레퍼런스";
@@ -4792,24 +4776,32 @@ async function onRefFileSelected(ev) {
     toast("레퍼런스 그림 준비됨");
   } catch (e) { toast("레퍼런스 업로드 실패: " + e.message); }
 }
-async function extractRefTags(includeOutfit) {
+let refPrev = null;
+async function extractRefPrompt(scope) {
   if (!refState.dataUrl) { toast("레퍼런스 그림을 먼저 선택하세요"); return; }
   const cfg = geminiCfg();
   if (!cfg.model.startsWith("local") && !cfg.api_key) { toast("설정 탭에서 Gemini API 키를 먼저 입력하세요"); return; }
-  const btn = document.getElementById(includeOutfit ? "btnRefExtAll" : "btnRefExtLook");
+  const btn = document.getElementById(scope === "full" ? "btnRefExtAll" : "btnRefExtLook");
   const label = btn.textContent;
-  btn.disabled = true; btn.textContent = "추출 중";
+  btn.disabled = true; btn.textContent = "만드는 중";
   try {
-    const data = await postAi("/mobile_api/reference/extract", { image_data_url: refState.dataUrl, include_outfit: !!includeOutfit, ...cfg }, btn);
+    const data = await postAi("/mobile_api/reference/extract", { image_data_url: refState.dataUrl, scope, ...cfg }, btn);
     refState.stagedInputName = data.input_name || refState.stagedInputName;
-    const tags = (data.tags || "").replace(/\s*\n+\s*/g, ", ").trim();
-    if (!tags) throw new Error("추출된 태그가 없습니다");
-    document.getElementById("refTagsBox").value = tags;
-    document.getElementById("optRefActive").checked = true;
-    updateRefButton(); assemblePrompt(); saveDraftPrompts();
-    toast("외형 태그 추출 완료");
-  } catch (e) { toast("태그 추출 실패: " + e.message); }
+    const text = (data.tags || "").trim();
+    if (!text) throw new Error("AI 응답이 비어 있습니다");
+    const before = document.getElementById("freePositive").value;
+    setPromptText(scope === "full" || !before.trim() ? text : text + "\n" + before);
+    refPrev = before;
+    document.getElementById("btnRefUndo").hidden = false;
+    closeRefModal();
+    toast("프롬프트 칸에 넣었어요");
+  } catch (e) { toast("만들기 실패: " + e.message); }
   btn.disabled = false; btn.textContent = label;
+}
+function undoRefPrompt() {
+  if (refPrev === null) return;
+  setPromptText(refPrev); refPrev = null;
+  document.getElementById("btnRefUndo").hidden = true;
 }
 function onRefToggleChange() {
   const lk = document.getElementById("optRefLikeness");
@@ -5037,7 +5029,7 @@ async function bootstrap() {
 
     try { const k = localStorage.getItem("anima_sora_civitai_key"); if (k) document.getElementById("loraCivitaiKey").value = k; } catch (_) {}
     applyBatchMax();
-    restoreLoras(); renderWizardSteps(); renderBlocks(); renderLoras(); assemblePrompt(); restoreDraftPrompts(); migrateInlineOnce(); autoGrowPrompt(); loadFnameSettings(); setupLocalLlm(); loadGeminiSettings(); ["optRefActive", "optRefLikeness"].forEach(id => { const e = document.getElementById(id); if (e) e.checked = false; }); updateRefButton(); assemblePrompt(); connectWebSocket(); syncEmptyFrame(); fillFreeBlockCats(); gauthRefresh(); raInit(); loadOptToggle();
+    restoreLoras(); renderWizardSteps(); renderBlocks(); renderLoras(); assemblePrompt(); restoreDraftPrompts(); migrateInlineOnce(); autoGrowPrompt(); loadFnameSettings(); setupLocalLlm(); loadGeminiSettings(); ["optRefLikeness"].forEach(id => { const e = document.getElementById(id); if (e) e.checked = false; }); updateRefButton(); assemblePrompt(); connectWebSocket(); syncEmptyFrame(); fillFreeBlockCats(); gauthRefresh(); raInit(); loadOptToggle();
   } catch (e) {
     setStatus("err", "서버 연결 실패"); toast("초기화 실패");
   }
