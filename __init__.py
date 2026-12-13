@@ -11,6 +11,7 @@ import io
 import threading
 import urllib.request
 import csv
+import hashlib
 import json
 import os
 import shutil
@@ -478,10 +479,39 @@ def _merge_new_defaults(user: dict, default: dict) -> bool:
     return changed
 
 
+# 드라이브에는 내 것만: 손대지 않은 내장 블록은 번호(id)만 적고 내용은 default_presets.json 에서 되살린다
+def _default_blocks() -> dict:
+    default = json.loads(DEFAULT_PRESETS_PATH.read_text(encoding="utf-8"))
+    return {b["id"]: b for c in default.get("categories", []) for b in c.get("blocks", []) if b.get("id")}
+
+
+def _pack_presets(data: dict) -> dict:
+    base = _default_blocks()
+    cats = [{**c, "blocks": [b["id"] if isinstance(b, dict) and base.get(b.get("id")) == b else b for b in c.get("blocks", [])]}
+            for c in data.get("categories", [])]
+    return {**data, "categories": cats, "compact_defaults": 1}
+
+
+def _unpack_presets(data: dict) -> dict:
+    if not data.get("compact_defaults"):
+        return data
+    base = _default_blocks()
+    cats = [{**c, "blocks": [b if isinstance(b, dict) else base[b] for b in c.get("blocks", []) if isinstance(b, dict) or b in base]}
+            for c in data.get("categories", [])]
+    return {**{k: v for k, v in data.items() if k != "compact_defaults"}, "categories": cats}
+
+
+def _packed_bytes(data: dict) -> bytes:
+    packed = _pack_presets(data)
+    if _unpack_presets(packed) != data:     # 그대로 되살아나지 않으면 통째로 올림
+        packed = data
+    return json.dumps(packed, ensure_ascii=False).encode("utf-8")
+
+
 def _load_presets() -> dict:
     if USER_PRESETS_PATH.exists():
         try:
-            user = json.loads(USER_PRESETS_PATH.read_text(encoding="utf-8"))
+            user = _unpack_presets(json.loads(USER_PRESETS_PATH.read_text(encoding="utf-8")))
             try:
                 default = json.loads(DEFAULT_PRESETS_PATH.read_text(encoding="utf-8"))
                 if DRIVE_RESTORED_FLAG.exists():
@@ -602,8 +632,9 @@ def _sync_presets_to_gdrive(wait: bool = False) -> None:
 
     def _run() -> None:
         try:
+            data = json.loads(USER_PRESETS_PATH.read_text(encoding="utf-8"))
             r = subprocess.run(
-                cmd + ["copyto", str(USER_PRESETS_PATH), f"{target}/user_presets.json", "--quiet"],
+                cmd + ["rcat", f"{target}/user_presets.json"], input=_packed_bytes(_unpack_presets(data)),
                 stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=60,
             )
             if r.returncode == 0:
@@ -2635,29 +2666,18 @@ async def canvas_erase_watermark(request: web.Request) -> web.Response:
         return web.json_response({"error": str(exc)}, status=500)
 
 
-_REF_RULES = (
-    " Describe only what is actually visible and do not invent details. "
-    "If the image contains nudity or sexual content, leave those aspects out of the description. "
-    "Output the prompt only: no headings, labels, bullet points, markdown or explanations."
+REF_FULL_TASK = (
+    "Instead of a written situation, you are given an anime illustration. Recreate it as faithfully as possible in the format above: "
+    "fill every field from what is actually visible (character, clothing, pose, hands, expression, held objects, background, "
+    "camera, lighting, art style) and do not invent details. After the format, add 5 to 10 detailed English sentences, "
+    "each on its own line and ending with a period, describing the whole scene and where everything is. "
+    "If the image contains nudity or sexual content, leave those aspects out. Output the prompt only."
 )
-REF_FULL_PROMPT = (
-    "Write a text-to-image prompt that recreates this anime illustration as faithfully as possible.\n"
-    "First, one line of comma-separated Danbooru tags (spaces instead of underscores) covering: number of people, "
-    "character and series name only if you are certain, hair, eyes, face, every piece of clothing with its colour, accessories, "
-    "expression, pose and gesture, held objects, framing and camera angle, location, background objects, time of day, weather, "
-    "lighting, colour palette and art style.\n"
-    "Then 5 to 10 detailed English sentences, each on its own line and ending with a period, that describe the whole scene: "
-    "where each person is in the frame, what each one is doing and how their body, head and hands are placed, "
-    "how the clothing falls, what is in the foreground, middle and background, where the light comes from, and the overall mood."
-    + _REF_RULES
-)
-REF_LOOK_PROMPT = (
-    "Describe only the character in this anime illustration so the same character can be drawn in another scene.\n"
-    "First, one line of comma-separated Danbooru tags (spaces instead of underscores) covering: hair length, style and colour, bangs, "
-    "eye colour and shape, hair accessories, animal ears, horns or wings, facial markings, and every piece of clothing with its colour.\n"
-    "Then 2 to 4 English sentences, each on its own line and ending with a period, describing the distinctive design details. "
-    "Do not describe pose, expression or background."
-    + _REF_RULES
+REF_LOOK_TASK = (
+    "Instead of a written situation, you are given an anime illustration. Output only the character's appearance and clothing lines "
+    "(the 'has' and 'is wearing' sentences of the format above), so the same character can be drawn in another scene. "
+    "No global context, pose, expression, scenery, camera, lighting or style. "
+    "If the image contains nudity or sexual content, leave those aspects out. Output the prompt only."
 )
 
 
@@ -2728,7 +2748,10 @@ async def reference_extract_and_stage(request: web.Request) -> web.Response:
                 mime = "image/jpeg"
             elif "webp" in header:
                 mime = "image/webp"
-            prompt = REF_FULL_PROMPT if body.get("scope") == "full" else REF_LOOK_PROMPT
+            prompt = REF_FULL_TASK if body.get("scope") == "full" else REF_LOOK_TASK
+            rules = (body.get("instruction") or "").strip()[:20000]
+            if not rules and SITUATION_PROMPT_PATH.is_file():
+                rules = SITUATION_PROMPT_PATH.read_text(encoding="utf-8")
             if model.startswith("local"):
                 im = Image.open(io.BytesIO(raw_bytes)).convert("RGB")
                 im.thumbnail((1536, 1536))
@@ -2736,13 +2759,14 @@ async def reference_extract_and_stage(request: web.Request) -> web.Response:
                 im.save(buf, format="PNG")
                 png = base64.b64encode(buf.getvalue()).decode("ascii")
                 res = await _local_llm([{"type": "text", "text": prompt},
-                                        {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{png}"}}], model)
+                                        {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{png}"}}], model, system=rules, max_tokens=3000)
                 out = json.loads(res.text)
                 if out.get("status") != "ok":
                     return res
                 return web.json_response({"status": "ok", "tags": _clean_ref(out["text"])})
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
             payload = json.dumps({
+                "systemInstruction": {"parts": [{"text": rules}]},
                 "contents": [{
                     "parts": [
                         {"text": prompt},
@@ -2942,6 +2966,116 @@ async def post_saved_sets(request: web.Request) -> web.Response:
         return web.json_response({"error": str(exc)}, status=502)
 
 
+
+
+# ---- 사이트를 나가면 내 블록·와일드카드를 서버에서 지우고, 다시 접속하면 드라이브에서 내려받는다 ----
+AWAY_FLAG = EXT_DIR / ".presets_away"          # 있으면: 원본이 드라이브에만 있음
+AWAY_SECONDS = int(os.environ.get("ANIMA_AWAY_SECONDS", "120") or 120)
+_AWAY_LOCK = threading.Lock()
+_AWAY = {"seen": time.time()}
+
+
+def _away_rclone(*args: str) -> bytes:
+    cmd, target = _sets_remote()
+    r = subprocess.run(cmd + [a.replace("DRIVE:", target + "/") for a in args], capture_output=True, timeout=120)
+    if r.returncode != 0:
+        lines = (r.stderr or b"").decode("utf-8", "replace").strip().splitlines()
+        raise RuntimeError(lines[-1][:200] if lines else f"rclone 오류 {r.returncode}")
+    return r.stdout
+
+
+BUILTIN_WILDCARDS = {   # 설치 파일에 든 것과 똑같은 파일은 그대로 둠
+    "0fadf76cebd5fa11b1bd213c323bd13a9fa352a5251d7b72ca4bb77b5a98a90b",   # danbooru_v46.yaml
+    "0fd0a89f8b936383c1ab309a072492611d52f76f2a5fa47e01a41e594681a688",   # danbooru_tag_tree_v3_space-5.yaml
+}
+
+
+def _wildcard_files() -> list:
+    """내가 넣은 와일드카드 파일만."""
+    wc = _get_dp_wildcards_dir()
+    return [f for f in wc.rglob("*") if f.is_file() and hashlib.sha256(f.read_bytes()).hexdigest() not in BUILTIN_WILDCARDS]
+
+
+def _away_clear() -> bool:
+    """드라이브에 올리고, 똑같이 올라갔는지 확인한 뒤에만 서버 것을 지운다."""
+    with _AWAY_LOCK:
+        if AWAY_FLAG.exists() or not _sets_remote() or not USER_PRESETS_PATH.exists():
+            return False
+        with _PRESETS_LOCK:
+            data = _packed_bytes(_unpack_presets(json.loads(USER_PRESETS_PATH.read_text(encoding="utf-8"))))
+            try:
+                _away_rclone("copyto", "DRIVE:user_presets.json", "DRIVE:user_presets.prev.json")   # 직전 것 보관
+            except RuntimeError:
+                pass
+            cmd, target = _sets_remote()
+            if subprocess.run(cmd + ["rcat", f"{target}/user_presets.json"], input=data, capture_output=True, timeout=120).returncode:
+                raise RuntimeError("프리셋 올리기 실패")
+            if _away_rclone("cat", "DRIVE:user_presets.json") != data:
+                raise RuntimeError("드라이브에 올라간 프리셋이 서버 것과 다름")
+            files = _wildcard_files()
+            wc = _get_dp_wildcards_dir()
+            for f in files:
+                rel = f.relative_to(wc).as_posix()
+                _away_rclone("copyto", str(f), f"DRIVE:wildcards/{rel}")
+                if _away_rclone("cat", f"DRIVE:wildcards/{rel}") != f.read_bytes():
+                    raise RuntimeError(f"와일드카드가 다르게 올라감: {rel}")
+            AWAY_FLAG.write_text(time.strftime("%Y-%m-%d %H:%M:%S"), encoding="utf-8")
+            for f in [*files, *EXT_DIR.glob("user_presets*.json*"), *PRESET_BACKUP_DIR.glob("*.json")]:
+                f.unlink(missing_ok=True)
+        print("[AnimaMobileUI] 접속이 없어 블록·와일드카드를 드라이브에 두고 서버에서 지웠습니다")
+        return True
+
+
+def _away_restore() -> None:
+    """드라이브에서 내려받는다. 실패하면 AWAY_FLAG 를 남기고 예외 (빈 화면이 덮어쓰지 않게)."""
+    with _AWAY_LOCK:
+        if not AWAY_FLAG.exists():
+            return
+        if not _sets_remote():
+            raise RuntimeError("드라이브 연동이 꺼져 있어 내 블록을 가져올 수 없음")
+        data = _unpack_presets(json.loads(_away_rclone("cat", "DRIVE:user_presets.json").decode("utf-8")))
+        if _away_rclone("lsf", "DRIVE:", "--dirs-only", "--include", "/wildcards/**").strip():
+            _away_rclone("copy", "DRIVE:wildcards", str(_get_dp_wildcards_dir()))
+        with _PRESETS_LOCK:
+            _save_presets(data)
+        AWAY_FLAG.unlink(missing_ok=True)
+        print("[AnimaMobileUI] 드라이브에서 블록·와일드카드를 내려받았습니다")
+
+
+@web.middleware
+async def _away_middleware(request: web.Request, handler):
+    path = request.path[4:] if request.path.startswith("/api/") else request.path
+    if path.startswith("/mobile_api/") or path == "/prompt":
+        _AWAY["seen"] = time.time()
+        if AWAY_FLAG.exists():
+            try:
+                await asyncio.to_thread(_away_restore)
+            except Exception as exc:
+                return web.json_response({"error": f"드라이브에서 내려받지 못했어요: {exc}"}, status=503)
+    return await handler(request)
+
+
+def _away_watch() -> None:
+    while True:
+        time.sleep(20)
+        try:
+            srv = PromptServer.instance
+            running, pending = srv.prompt_queue.get_current_queue()
+            if srv.sockets or running or pending:
+                _AWAY["seen"] = time.time()
+            elif time.time() - _AWAY["seen"] >= AWAY_SECONDS:
+                _away_clear()
+        except Exception as exc:
+            _AWAY["seen"] = time.time()   # 실패하면 지우지 않고 나중에 다시
+            print(f"[AnimaMobileUI] 서버에서 지우기를 미룸: {exc}")
+
+
+try:
+    _away_restore()   # 서버가 켜질 때는 먼저 받아 둔다 (와일드카드는 시작할 때 읽힘)
+except Exception as _exc:
+    print(f"[AnimaMobileUI] 시작할 때 드라이브에서 못 받음: {_exc}")
+PromptServer.instance.app.middlewares.append(_away_middleware)
+threading.Thread(target=_away_watch, daemon=True).start()
 
 
 def _scrub_history_entry(entry: dict) -> None:

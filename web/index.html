@@ -702,7 +702,7 @@
             <button type="button" class="mini-btn" id="sitUndo" onclick="undoSituation()" hidden>되돌리기</button>
           </div>
           <details ontoggle="if(this.open) loadSitRules()">
-            <summary>지시문</summary>
+            <summary>지시문 (상황·레퍼런스 공통)</summary>
             <textarea id="sitRules" rows="8" oninput="saveSitRules()"></textarea>
             <button type="button" class="mini-btn" onclick="resetSitRules()">기본 지시문으로</button>
           </details>
@@ -3382,6 +3382,10 @@ function setPromptText(text) {
   document.getElementById("freePositive").value = text;
   assemblePrompt(); saveDraftPrompts(); autoGrowPrompt();
 }
+// 구분선(---)과 [Subject 1: girl1] 같은 머리줄은 그림 프롬프트가 아니라서 뺀다
+function stripHeadings(s) {
+  return s.split("\n").filter(l => !/^\s*(---+|```.*|\[[^\]]*\])\s*$/.test(l)).join("\n").replace(/\n{3,}/g, "\n\n").trim();
+}
 async function makeFromSituation() {
   const situation = document.getElementById("sitText").value.trim();
   if (!situation) { toast("상황을 적어 주세요"); return; }
@@ -3391,8 +3395,7 @@ async function makeFromSituation() {
   btn.disabled = true; btn.textContent = "만드는 중";
   try {
     const data = await postAi("/mobile_api/situation_prompt", { ...cfg, situation, instruction: localStorage.getItem(SIT_LS) || "" }, btn);
-    // 구분선(---)과 [Subject 1: girl1] 같은 머리줄은 그림 프롬프트가 아니라서 뺀다
-    const text = data.text.split("\n").filter(l => !/^\s*(---+|\[[^\]]*\])\s*$/.test(l)).join("\n").replace(/\n{3,}/g, "\n\n").trim();
+    const text = stripHeadings(data.text);
     sitPrev = document.getElementById("freePositive").value;
     setPromptText(text);
     document.getElementById("sitUndo").hidden = false;
@@ -4846,8 +4849,8 @@ async function extractRefPrompt(scope) {
   const label = btn.textContent;
   btn.disabled = true; btn.textContent = "만드는 중";
   try {
-    const data = await postAi("/mobile_api/reference/extract", { image_data_url: refState.dataUrl, scope, ...cfg }, btn);
-    const text = (data.tags || "").trim();
+    const data = await postAi("/mobile_api/reference/extract", { image_data_url: refState.dataUrl, scope, instruction: localStorage.getItem(SIT_LS) || "", ...cfg }, btn);
+    const text = stripHeadings(data.tags || "");
     if (!text) throw new Error("AI 응답이 비어 있습니다");
     const before = document.getElementById("freePositive").value;
     setPromptText(scope === "full" || !before.trim() ? text : text + "\n" + before);
