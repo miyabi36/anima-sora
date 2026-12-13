@@ -2649,16 +2649,56 @@ function saveBlockFromModal() {
 // 서버 쪽에만 있는 블록·조합을 내 화면에 합친 뒤 다시 저장한다 (최신 블록이 덮어써져 사라지는 일을 막음)
 let persistChain = Promise.resolve();
 const SETS_LS = "anima_sora_saved_sets_v1";
-// 조합 프리셋은 브라우저에만 둔다. 서버에 남아 있던 옛 조합은 가져온 뒤 서버에서 지운다
+const SETS_PENDING = "anima_sora_sets_pending";     // 드라이브에 못 올린 변경이 있음
+const SETS_JOINED = "anima_sora_sets_on_drive";     // 이 브라우저의 조합을 드라이브와 한 번 합쳤음
+// 조합 프리셋: 이 브라우저에 두고, 바뀔 때마다 드라이브에도 올린다 (서버 디스크에는 저장하지 않음)
+let setsDrive = false, setsOffline = false, setsSynced = "", setsReady = Promise.resolve();
+async function pullSets() {
+  const res = await fetch(apiUrl("/mobile_api/presets/sets"), { cache: "no-store" });
+  const d = await res.json();
+  if (!res.ok) throw new Error(d.error || res.status);
+  setsDrive = !!d.drive; setsOffline = false;
+  if (setsDrive) {
+    state.presets.saved_sets = d.saved_sets; setsSynced = JSON.stringify(d.saved_sets);
+    localStorage.setItem(SETS_LS, setsSynced);
+  }
+}
+async function pushSets(fromLoad) {
+  if (!fromLoad) await setsReady;
+  const body = JSON.stringify(state.presets.saved_sets || []);
+  const changed = localStorage.getItem(SETS_LS) !== body;
+  localStorage.setItem(SETS_LS, body);
+  if (!setsDrive) { if (setsOffline && changed) localStorage.setItem(SETS_PENDING, "1"); return; }
+  if (body === setsSynced) return;
+  try {
+    const res = await fetch(apiUrl("/mobile_api/presets/sets"), {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: `{"saved_sets":${body}}`,
+    });
+    if (!res.ok) throw new Error(res.status);
+    setsSynced = body; localStorage.removeItem(SETS_PENDING); localStorage.setItem(SETS_JOINED, "1");
+  } catch (_) { localStorage.setItem(SETS_PENDING, "1"); toast("조합 드라이브 저장 실패 · 브라우저에는 남아 있고 다음에 다시 올려요"); }
+}
 async function takeOverSavedSets(localSaved) {
   const server = state.presets.saved_sets || [];
-  let mine = [];
-  try { mine = JSON.parse(localStorage.getItem(SETS_LS) || "null") || JSON.parse(localSaved || "{}").saved_sets || []; } catch (_) {}
-  mergeKeepOrder(mine, server, new Set(mine.map(x => x.id)));
+  let old = [];
+  try { old = JSON.parse(localStorage.getItem(SETS_LS) || "null") || JSON.parse(localSaved || "{}").saved_sets || []; } catch (_) {}
+  // 아직 드라이브에 없는 내용이 있을 수 있을 때만 합친다 (그 밖에는 드라이브가 기준: 다른 기기에서 지운 것이 되살아나지 않게)
+  const merge = localStorage.getItem(SETS_PENDING) || !localStorage.getItem(SETS_JOINED);
+  try {
+    await pullSets();
+  } catch (e) {
+    setsOffline = true; state.presets.saved_sets = old;
+    toast("드라이브에서 조합을 못 불러와 브라우저 것을 보여요: " + e.message);
+    return;
+  }
+  const mine = setsDrive ? state.presets.saved_sets : [];
+  if (!setsDrive) mergeKeepOrder(mine, server, new Set());
+  if (!setsDrive || merge) mergeKeepOrder(mine, old, new Set(mine.map(x => x.id)));
   state.presets.saved_sets = mine;
   try {
-    localStorage.setItem(SETS_LS, JSON.stringify(mine));
-    if (server.length) await fetch(apiUrl("/mobile_api/presets/drop_sets"), { method: "POST" });
+    await pushSets(true);
+    if (setsDrive) { if (!localStorage.getItem(SETS_PENDING)) localStorage.setItem(SETS_JOINED, "1"); }
+    else if (server.length) await fetch(apiUrl("/mobile_api/presets/drop_sets"), { method: "POST" });
   } catch (_) {}
 }
 function persistPresets() {
@@ -2693,7 +2733,7 @@ function mergeServerPresets(server) {
 async function doPersistPresets(retry = true) {
   try {
     localStorage.setItem("anima_sora_presets_v2", JSON.stringify(state.presets));
-    localStorage.setItem(SETS_LS, JSON.stringify(state.presets.saved_sets || []));   // 조합은 이 브라우저에만
+    await pushSets();
     const res = await fetch(apiUrl("/mobile_api/presets"), {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...state.presets, saved_sets: [] }),
     });
@@ -2733,7 +2773,15 @@ async function toggleCloudSave() {
 }
 loadCloudSave();
 
-function openSavedSetsModal() { renderSavedSets(); document.getElementById("setsModal").classList.add("show"); }
+async function openSavedSetsModal() {
+  document.getElementById("savedSetsList").innerHTML = `<div style="color:var(--muted);font-size:13px;text-align:center;padding:12px">불러오는 중...</div>`;
+  document.getElementById("setsModal").classList.add("show");
+  await setsReady;
+  try {
+    if (setsDrive) { if (localStorage.getItem(SETS_PENDING)) await pushSets(); if (!localStorage.getItem(SETS_PENDING)) await pullSets(); }
+  } catch (e) { toast("드라이브에서 조합을 못 불러왔어요: " + e.message); }
+  renderSavedSets();
+}
 function closeSavedSetsModal() { document.getElementById("setsModal").classList.remove("show"); }
 function renderSavedSets() {
   const box = document.getElementById("savedSetsList");
@@ -2838,7 +2886,8 @@ function currentSetSnapshot() {
     updated_at: Date.now(),
   };
 }
-function saveCurrentSet() {
+async function saveCurrentSet() {
+  await setsReady;
   const name = document.getElementById("newSetName").value.trim();
   if (!name) { toast("프리셋 이름을 입력하세요"); return; }
   state.presets.saved_sets = state.presets.saved_sets || [];
@@ -5016,7 +5065,7 @@ async function bootstrap() {
     const localSaved = localStorage.getItem("anima_sora_presets_v2");
     if (data.presets?.categories?.length) state.presets = data.presets;
     else if (localSaved) state.presets = JSON.parse(localSaved);
-    await takeOverSavedSets(localSaved);
+    setsReady = takeOverSavedSets(localSaved).catch(() => {});
 
     fillSelect("selUnet", data.models.unets, ["anima-aesthetic-v1.1", "anima-base", "anima"]);
     // 지난번에 쓰던 모델·파라미터는 유저 프리셋(user_presets.json)에 저장돼 있다. 모델이 아직 설치돼 있으면 그걸 불러온다

@@ -2849,9 +2849,8 @@ async def post_presets(request: web.Request) -> web.Response:
         return web.json_response({"error": str(exc)}, status=500)
 
 
-@routes.post("/mobile_api/presets/drop_sets")
-async def drop_saved_sets(request: web.Request) -> web.Response:
-    """브라우저가 옛 조합을 가져간 뒤 부른다: 프리셋 파일과 백업에서 조합(saved_sets)을 지운다."""
+def _drop_server_sets() -> int:
+    """프리셋 파일과 백업에서 조합(saved_sets)을 지운다."""
     with _PRESETS_LOCK:
         files = list(EXT_DIR.glob("user_presets*.json*")) + list(PRESET_BACKUP_DIR.glob("*.json"))
         cleared = 0
@@ -2865,7 +2864,84 @@ async def drop_saved_sets(request: web.Request) -> web.Response:
             except Exception as exc:
                 print(f"[AnimaMobileUI] 조합 지우기 실패 {f.name}: {exc}")
     _sync_presets_to_gdrive()
-    return web.json_response({"status": "ok", "cleared": cleared})
+    return cleared
+
+
+@routes.post("/mobile_api/presets/drop_sets")
+async def drop_saved_sets(request: web.Request) -> web.Response:
+    """드라이브가 없을 때: 브라우저가 옛 조합을 가져간 뒤 부른다."""
+    return web.json_response({"status": "ok", "cleared": await asyncio.to_thread(_drop_server_sets)})
+
+
+# ---- 조합 프리셋: 드라이브의 saved_sets.json 에만 둔다 (rclone 으로 바로 주고받고 서버 디스크에는 안 씀) ----
+_SETS_LOCK = threading.Lock()
+
+
+def _sets_remote():
+    cmd = _rclone_base_cmd()
+    target = os.environ.get("ANIMA_RCLONE_TARGET", "").strip().rstrip("/")
+    return (cmd, target) if cmd and target else None
+
+
+def _sets_run(args: list[str], data: bytes | None = None):
+    r = subprocess.run(args, input=data, capture_output=True, timeout=60)
+    if r.returncode not in (0, 3):   # 3 = 폴더가 아직 없음
+        lines = (r.stderr or b"").decode("utf-8", "replace").strip().splitlines()
+        raise RuntimeError(lines[-1][:200] if lines else "rclone 오류")
+    return r
+
+
+def _sets_write(sets: list) -> None:
+    cmd, target = _sets_remote()
+    data = json.dumps({"saved_sets": sets}, ensure_ascii=False).encode("utf-8")
+    r = _sets_run(cmd + ["rcat", f"{target}/saved_sets.json"], data)
+    if r.returncode != 0:
+        raise RuntimeError("드라이브 저장 실패")
+
+
+def _sets_load() -> list:
+    cmd, target = _sets_remote()
+    with _SETS_LOCK:
+        sets = []
+        listed = _sets_run(cmd + ["lsf", target, "--files-only", "--max-depth", "1", "--include", "/saved_sets.json"])
+        if b"saved_sets.json" in listed.stdout:
+            sets = json.loads(_sets_run(cmd + ["cat", f"{target}/saved_sets.json"]).stdout.decode("utf-8")).get("saved_sets") or []
+        legacy = _load_presets().get("saved_sets") or []   # 서버에 남은 옛 조합은 드라이브로 옮기고 지움
+        if legacy:
+            have = {s.get("id") for s in sets}
+            sets += [s for s in legacy if s.get("id") not in have]
+            _sets_write(sets)
+            _drop_server_sets()
+        return sets
+
+
+@routes.get("/mobile_api/presets/sets")
+async def get_saved_sets(request: web.Request) -> web.Response:
+    if not _sets_remote():
+        return web.json_response({"drive": False})
+    try:
+        return web.json_response({"drive": True, "saved_sets": await asyncio.to_thread(_sets_load)})
+    except Exception as exc:
+        return web.json_response({"error": str(exc)}, status=502)
+
+
+@routes.post("/mobile_api/presets/sets")
+async def post_saved_sets(request: web.Request) -> web.Response:
+    try:
+        sets = (await request.json()).get("saved_sets")
+        if not _sets_remote() or not isinstance(sets, list):
+            return web.json_response({"error": "드라이브 연동이 없거나 형식이 틀림"}, status=400)
+
+        def _save():
+            with _SETS_LOCK:
+                _sets_write(sets)
+
+        await asyncio.to_thread(_save)
+        return web.json_response({"status": "ok"})
+    except Exception as exc:
+        return web.json_response({"error": str(exc)}, status=502)
+
+
 
 
 def _scrub_history_entry(entry: dict) -> None:
