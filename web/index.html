@@ -653,6 +653,11 @@
   #imgViewer .iv-x { position: absolute; top: calc(max(env(safe-area-inset-top), 36px) + 8px); right: 12px; z-index: 2; width: 44px; height: 44px; border-radius: 22px; border: 1px solid rgba(255,255,255,.25); background: rgba(30,30,34,.7); color: #fff; font-size: 22px; line-height: 1; }
   #imgViewer .iv-hint { position: absolute; bottom: calc(max(env(safe-area-inset-bottom), 52px) + 8px); left: 0; right: 0; text-align: center; color: rgba(255,255,255,.55); font-size: 12px; pointer-events: none; }
   .result-stage > img { cursor: zoom-in; }
+.sit-box{border:1px solid var(--border,#2a2f3a);border-radius:10px;padding:8px 10px;margin-bottom:8px}
+.sit-box summary{cursor:pointer;font-size:13px;font-weight:600}
+.sit-box textarea{width:100%;box-sizing:border-box;margin:8px 0 0}
+.sit-row{display:flex;gap:8px;margin:8px 0}
+.sit-box details summary{font-weight:400;color:var(--muted)}
 </style>
 </head>
 <body>
@@ -689,6 +694,19 @@
             <button class="mini-btn" onclick="clearFreePositive()">지우기</button>
           </div>
         </div>
+        <details class="sit-box" id="sitBox">
+          <summary>상황으로 만들기 (AI)</summary>
+          <textarea id="sitText" rows="3" placeholder="예: 비 오는 저녁, 교복 입은 긴 흑발 소녀가 버스 정류장에서 우산을 들고 웃고 있어"></textarea>
+          <div class="sit-row">
+            <button type="button" class="mini-btn accent" id="sitBtn" onclick="makeFromSituation()">프롬프트 만들기</button>
+            <button type="button" class="mini-btn" id="sitUndo" onclick="undoSituation()" hidden>되돌리기</button>
+          </div>
+          <details ontoggle="if(this.open) loadSitRules()">
+            <summary>지시문</summary>
+            <textarea id="sitRules" rows="8" oninput="saveSitRules()"></textarea>
+            <button type="button" class="mini-btn" onclick="resetSitRules()">기본 지시문으로</button>
+          </details>
+        </details>
         <textarea id="freePositive" class="pb-main" data-autocomplete="1" rows="7" placeholder="블록을 고르면 태그가 여기에 들어옵니다. 직접 쓰거나 고쳐도 됩니다 (Danbooru · __와일드카드__ · &lt;A|B&gt;)" oninput="onFreePositiveInput()"></textarea>
         <div class="pb-ra-line" id="pbRaLine" style="display:none"></div>
         <div class="pb-ra-line" id="pbLoraLine" style="display:none"></div>
@@ -3300,6 +3318,45 @@ async function raEditList() {
 
 // ---------------- Anima 가이드 기반 프롬프트 자동 최적화 ----------------
 const OPT_LS = "anima_sora_autoopt_v1";
+/* ===== 상황(한글) → 프롬프트: 설정의 AI 모델(로컬/Gemini)에 지시문과 함께 보낸다 ===== */
+const SIT_LS = "anima_sora_situation_rules_v1";
+let sitDefault = null, sitPrev = null;
+async function sitDefaultRules() {
+  if (sitDefault === null) sitDefault = (await (await fetch(apiUrl("/mobile_api/situation_prompt"), { cache: "no-store" })).json()).instruction || "";
+  return sitDefault;
+}
+async function loadSitRules() {
+  const el = document.getElementById("sitRules");
+  if (!el.value) el.value = localStorage.getItem(SIT_LS) || await sitDefaultRules();
+}
+function saveSitRules() { try { localStorage.setItem(SIT_LS, document.getElementById("sitRules").value); } catch (_) {} }
+async function resetSitRules() { localStorage.removeItem(SIT_LS); document.getElementById("sitRules").value = await sitDefaultRules(); }
+function setPromptText(text) {
+  document.getElementById("freePositive").value = text;
+  assemblePrompt(); saveDraftPrompts(); autoGrowPrompt();
+}
+async function makeFromSituation() {
+  const situation = document.getElementById("sitText").value.trim();
+  if (!situation) { toast("상황을 적어 주세요"); return; }
+  const cfg = geminiCfg();
+  if (!cfg.model.startsWith("local") && !cfg.api_key) { toast("설정 탭에서 Gemini API 키를 먼저 입력하세요"); return; }
+  const btn = document.getElementById("sitBtn");
+  btn.disabled = true; btn.textContent = "만드는 중";
+  try {
+    const data = await postAi("/mobile_api/situation_prompt", { ...cfg, situation, instruction: localStorage.getItem(SIT_LS) || "" }, btn);
+    // 구분선(---)과 [Subject 1: girl1] 같은 머리줄은 그림 프롬프트가 아니라서 뺀다
+    const text = data.text.split("\n").filter(l => !/^\s*(---+|\[[^\]]*\])\s*$/.test(l)).join("\n").replace(/\n{3,}/g, "\n\n").trim();
+    sitPrev = document.getElementById("freePositive").value;
+    setPromptText(text);
+    document.getElementById("sitUndo").hidden = false;
+  } catch (e) { toast("만들기 실패: " + e.message); }
+  btn.disabled = false; btn.textContent = "프롬프트 만들기";
+}
+function undoSituation() {
+  if (sitPrev === null) return;
+  setPromptText(sitPrev); sitPrev = null;
+  document.getElementById("sitUndo").hidden = true;
+}
 function saveOptToggle() { try { localStorage.setItem(OPT_LS, document.getElementById("optAutoOptimize").checked ? "1" : "0"); } catch (_) {} }
 function loadOptToggle() { try { const v = localStorage.getItem(OPT_LS); if (v !== null) document.getElementById("optAutoOptimize").checked = v === "1"; } catch (_) {} }
 async function optimizePrompt(positive, negative) {
@@ -3308,7 +3365,7 @@ async function optimizePrompt(positive, negative) {
 }
 // 생성 직전: 자동 최적화가 켜져 있으면 최적화한 프롬프트, 실패하면 원래 프롬프트
 async function finalPrompts(positive, negative) {
-  if (!document.getElementById("optAutoOptimize")?.checked || !positive) return { positive, negative };
+  if (!document.getElementById("optAutoOptimize")?.checked || !positive || /==\s*(scenery|camera|style)\s*==/.test(positive)) return { positive, negative };
   try { const o = await optimizePrompt(positive, negative); return { positive: o.positive, negative: o.negative }; }
   catch (_) { return { positive, negative }; }
 }

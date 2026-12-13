@@ -2092,7 +2092,7 @@ def _llm_http(path, data, timeout):
         return json.loads(resp.read().decode("utf-8"))
 
 
-async def _local_llm(content, model):
+async def _local_llm(content, model, system=None, max_tokens=1500):
     """model = 화면에서 고른 값(local = Gemma, local-qwen = Qwen). content = OpenAI 형식 메시지 내용. 모델이 아직 올라오는 중이면 {"status": "starting"}."""
     if not _local_llm_installed():
         return web.json_response({"error": "이 서버에는 로컬 모델이 설치돼 있지 않습니다. (설치 스크립트에서 'Gemma 챗봇' 선택)"}, status=400)
@@ -2117,11 +2117,11 @@ async def _local_llm(content, model):
         if st.get("state") != "on":
             return {"status": "starting"}
         res = _llm_http("/v1/chat/completions", json.dumps({
-            "messages": [{"role": "user", "content": content}],
+            "messages": ([{"role": "system", "content": system}] if system else []) + [{"role": "user", "content": content}],
             "temperature": 0.2,
-            "max_tokens": 1500,
+            "max_tokens": max_tokens,
             "chat_template_kwargs": {"enable_thinking": False},
-        }).encode("utf-8"), 90)
+        }).encode("utf-8"), 180)
         text = (res["choices"][0]["message"].get("content") or "").strip()
         return {"status": "ok", "text": text} if text else {"error": "로컬 모델 응답이 비어 있습니다."}
 
@@ -2162,6 +2162,60 @@ async def llm_proxy(request: web.Request) -> web.StreamResponse:
                 break
             await asyncio.to_thread(_llm_start_gateway)
     return out if out is not None else web.Response(status=502, text="local model gateway is not running")
+
+
+SITUATION_PROMPT_PATH = EXT_DIR / "situation_prompt.txt"
+
+
+@routes.get("/mobile_api/situation_prompt")
+async def situation_rules(request: web.Request) -> web.Response:
+    text = SITUATION_PROMPT_PATH.read_text(encoding="utf-8") if SITUATION_PROMPT_PATH.is_file() else ""
+    return web.json_response({"instruction": text})
+
+
+@routes.post("/mobile_api/situation_prompt")
+async def situation_to_prompt(request: web.Request) -> web.Response:
+    """상황 설명(한글) + 지시문 → 영문 프롬프트. 설정의 AI 모델(로컬 또는 Gemini)을 쓴다."""
+    try:
+        body = await request.json()
+        situation = (body.get("situation") or "").strip()[:4000]
+        rules = (body.get("instruction") or "").strip()[:20000]
+        model = (body.get("model") or "gemini-2.5-flash").strip()
+        api_key = (body.get("api_key") or "").strip()
+        if not situation:
+            return web.json_response({"error": "상황을 적어 주세요."}, status=400)
+        if not rules and SITUATION_PROMPT_PATH.is_file():
+            rules = SITUATION_PROMPT_PATH.read_text(encoding="utf-8")
+        if model.startswith("local"):
+            res = await _local_llm(situation, model, system=rules, max_tokens=3000)
+            out = json.loads(res.text)
+            if out.get("status") != "ok":
+                return res
+            text = out["text"]
+        else:
+            if not api_key:
+                return web.json_response({"error": "설정 탭에서 Google AI API 키를 먼저 입력하세요."}, status=400)
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
+            payload = json.dumps({"systemInstruction": {"parts": [{"text": rules}]},
+                                  "contents": [{"parts": [{"text": situation}]}]}).encode("utf-8")
+
+            def _call():
+                req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"}, method="POST")
+                with urllib.request.urlopen(req, timeout=90) as resp:
+                    return json.loads(resp.read().decode("utf-8"))
+
+            data = await asyncio.to_thread(_call)
+            parts = (data.get("candidates") or [{}])[0].get("content", {}).get("parts", [])
+            text = "".join(p.get("text", "") for p in parts).strip()
+        fence = re.search(r"```[^\n]*\n(.*?)```", text, re.S)
+        text = (fence.group(1) if fence else text).strip()
+        if not text:
+            return web.json_response({"error": "AI 응답이 비어 있습니다."}, status=502)
+        return web.json_response({"status": "ok", "text": text})
+    except urllib.error.HTTPError as he:
+        return web.json_response({"error": f"Gemini API 오류 ({he.code})"}, status=502)
+    except Exception as exc:
+        return web.json_response({"error": str(exc)}, status=500)
 
 
 @routes.post("/mobile_api/gemini_char")
