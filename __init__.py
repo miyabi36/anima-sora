@@ -2666,6 +2666,44 @@ def _clean_ref(text):
     return "\n".join(l for l in lines if l and not l.startswith("#") and not l.endswith(":"))
 
 
+REF_TMP = "anima_ref_tmp_"
+
+
+def _sweep_ref_tmp(min_age: float = 120) -> None:
+    """닮음 유지용 임시 그림: 대기·실행 중인 작업이 안 쓰면 지운다."""
+    try:
+        files = list(Path(folder_paths.get_input_directory()).glob(REF_TMP + "*.png"))
+        if not files:
+            return
+        q = PromptServer.instance.prompt_queue
+        running, pending = q.get_current_queue()
+        used = json.dumps([item[2] for item in list(running) + list(pending)])
+        for f in files:
+            if f.name not in used and time.time() - f.stat().st_mtime >= min_age:
+                f.unlink(missing_ok=True)
+    except Exception as exc:
+        print(f"[AnimaMobileUI] 임시 레퍼런스 지우기 실패: {exc}")
+
+
+@routes.post("/mobile_api/reference/stage")
+async def reference_stage(request: web.Request) -> web.Response:
+    """닮음 유지(i2i)로 생성하기 직전에만 그림을 잠깐 저장한다. 작업이 끝나면 지워진다."""
+    try:
+        from PIL import Image
+
+        body = await request.json()
+        url = body.get("image_data_url", "")
+        if "," not in url:
+            return web.json_response({"error": "레퍼런스 이미지를 먼저 선택하세요."}, status=400)
+        in_dir = Path(folder_paths.get_input_directory())
+        in_dir.mkdir(parents=True, exist_ok=True)
+        name = f"{REF_TMP}{uuid.uuid4().hex[:12]}.png"
+        Image.open(io.BytesIO(base64.b64decode(url.split(",", 1)[1]))).convert("RGB").save(in_dir / name, format="PNG")
+        return web.json_response({"status": "ok", "input_name": name})
+    except Exception as exc:
+        return web.json_response({"error": str(exc)}, status=500)
+
+
 @routes.post("/mobile_api/reference/extract")
 async def reference_extract_and_stage(request: web.Request) -> web.Response:
     """Upload 1 reference image -> save to ComfyUI/input/ for likeness i2i + optionally optionally turn it into a prompt with a vision model."""
@@ -2682,11 +2720,6 @@ async def reference_extract_and_stage(request: web.Request) -> web.Response:
             return web.json_response({"error": "레퍼런스 이미지를 먼저 선택하세요."}, status=400)
         header, b64_img = image_data_url.split(",", 1)
         raw_bytes = base64.b64decode(b64_img)
-
-        in_dir = Path(folder_paths.get_input_directory())
-        in_dir.mkdir(parents=True, exist_ok=True)
-        ref_name = "ref_character_active.png"
-        Image.open(io.BytesIO(raw_bytes)).convert("RGB").save(in_dir / ref_name, format="PNG")
 
         tags_text = ""
         if api_key or model.startswith("local"):
@@ -2707,7 +2740,7 @@ async def reference_extract_and_stage(request: web.Request) -> web.Response:
                 out = json.loads(res.text)
                 if out.get("status") != "ok":
                     return res
-                return web.json_response({"status": "ok", "input_name": ref_name, "tags": _clean_ref(out["text"])})
+                return web.json_response({"status": "ok", "tags": _clean_ref(out["text"])})
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
             payload = json.dumps({
                 "contents": [{
@@ -2727,7 +2760,7 @@ async def reference_extract_and_stage(request: web.Request) -> web.Response:
             parts = (res_json.get("candidates") or [{}])[0].get("content", {}).get("parts", [])
             tags_text = _clean_ref("".join(p.get("text", "") for p in parts))
 
-        return web.json_response({"status": "ok", "input_name": ref_name, "tags": tags_text})
+        return web.json_response({"status": "ok", "tags": tags_text})
     except Exception as exc:
         return web.json_response({"error": str(exc)}, status=500)
 
@@ -2805,6 +2838,7 @@ async def post_presets(request: web.Request) -> web.Response:
             if cur_rev > 0 and (sent is None or int(sent) < cur_rev):
                 return web.json_response({"error": "stale", "rev": cur_rev}, status=409)
             payload["rev"] = cur_rev + 1
+            payload["saved_sets"] = cur.get("saved_sets") or []   # 새 조합은 서버에 받지 않음 (브라우저에만 저장)
             if "last_gen" in cur:                      # 마지막 모델·파라미터는 /mobile_api/last_gen 으로만 바뀜
                 payload["last_gen"] = cur["last_gen"]
             _backup_user_presets()
@@ -2813,6 +2847,64 @@ async def post_presets(request: web.Request) -> web.Response:
         return web.json_response({"status": "ok", "rev": payload["rev"]})
     except Exception as exc:
         return web.json_response({"error": str(exc)}, status=500)
+
+
+@routes.post("/mobile_api/presets/drop_sets")
+async def drop_saved_sets(request: web.Request) -> web.Response:
+    """브라우저가 옛 조합을 가져간 뒤 부른다: 프리셋 파일과 백업에서 조합(saved_sets)을 지운다."""
+    with _PRESETS_LOCK:
+        files = list(EXT_DIR.glob("user_presets*.json*")) + list(PRESET_BACKUP_DIR.glob("*.json"))
+        cleared = 0
+        for f in files:
+            try:
+                data = json.loads(f.read_text(encoding="utf-8"))
+                if data.get("saved_sets"):
+                    data["saved_sets"] = []
+                    f.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+                    cleared += 1
+            except Exception as exc:
+                print(f"[AnimaMobileUI] 조합 지우기 실패 {f.name}: {exc}")
+    _sync_presets_to_gdrive()
+    return web.json_response({"status": "ok", "cleared": cleared})
+
+
+def _scrub_history_entry(entry: dict) -> None:
+    """생성 기록에서 프롬프트를 지운다 (그림 목록은 남겨 갤러리·결과 보기는 그대로)."""
+    item = entry.get("prompt")
+    if not item or len(item) < 4:
+        return
+    if ((item[3] or {}).get("extra_pnginfo") or {}).get("workflow"):
+        return   # ComfyUI 기본 화면에서 만든 작업은 건드리지 않음
+    entry["prompt"] = (item[0], item[1], {}, {}, [])
+    if entry.get("status"):
+        entry["status"]["messages"] = []   # 오류 메시지에 입력값이 들어갈 수 있음
+
+
+def _install_history_scrub() -> None:
+    q = getattr(PromptServer.instance, "prompt_queue", None)
+    if q is None or getattr(q, "_anima_scrub", False):
+        return
+    original = q.task_done
+
+    def task_done(item_id, history_result, *args, **kwargs):
+        running = q.currently_running.get(item_id)
+        original(item_id, history_result, *args, **kwargs)
+        if running:
+            with q.mutex:
+                entry = q.history.get(running[1])
+                if entry:
+                    _scrub_history_entry(entry)
+            if REF_TMP in json.dumps(running[2]):
+                # 같은 그림을 쓰는 작업이 더 없으면 바로 지운다 (연속 생성 중에는 남김)
+                threading.Timer(15, _sweep_ref_tmp, args=(0,)).start()
+
+    q.task_done = task_done
+    q._anima_scrub = True
+
+
+_install_history_scrub()
+for _old in [*Path(folder_paths.get_input_directory()).glob("anima_ref_tmp_*.png"), Path(folder_paths.get_input_directory()) / "ref_character_active.png"]:
+    _old.unlink(missing_ok=True)   # 재시작 전에 남은 것
 
 
 @routes.post("/mobile_api/last_gen")

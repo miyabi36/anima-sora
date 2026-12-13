@@ -2648,6 +2648,19 @@ function saveBlockFromModal() {
 // 프리셋 저장: 저장은 한 번에 하나씩 순서대로. 서버에 더 새 버전(다른 기기·오래 열어 둔 화면의 변경)이 있으면 거절(409)하므로,
 // 서버 쪽에만 있는 블록·조합을 내 화면에 합친 뒤 다시 저장한다 (최신 블록이 덮어써져 사라지는 일을 막음)
 let persistChain = Promise.resolve();
+const SETS_LS = "anima_sora_saved_sets_v1";
+// 조합 프리셋은 브라우저에만 둔다. 서버에 남아 있던 옛 조합은 가져온 뒤 서버에서 지운다
+async function takeOverSavedSets(localSaved) {
+  const server = state.presets.saved_sets || [];
+  let mine = [];
+  try { mine = JSON.parse(localStorage.getItem(SETS_LS) || "null") || JSON.parse(localSaved || "{}").saved_sets || []; } catch (_) {}
+  mergeKeepOrder(mine, server, new Set(mine.map(x => x.id)));
+  state.presets.saved_sets = mine;
+  try {
+    localStorage.setItem(SETS_LS, JSON.stringify(mine));
+    if (server.length) await fetch(apiUrl("/mobile_api/presets/drop_sets"), { method: "POST" });
+  } catch (_) {}
+}
 function persistPresets() {
   persistChain = persistChain.then(doPersistPresets).catch(() => {});
   return persistChain;
@@ -2680,8 +2693,9 @@ function mergeServerPresets(server) {
 async function doPersistPresets(retry = true) {
   try {
     localStorage.setItem("anima_sora_presets_v2", JSON.stringify(state.presets));
+    localStorage.setItem(SETS_LS, JSON.stringify(state.presets.saved_sets || []));   // 조합은 이 브라우저에만
     const res = await fetch(apiUrl("/mobile_api/presets"), {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(state.presets),
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...state.presets, saved_sets: [] }),
     });
     if (res.status === 409 && retry) {
       const server = await (await fetch(apiUrl("/mobile_api/presets"), { cache: "no-store" })).json();
@@ -3518,9 +3532,13 @@ async function generateImage() {
   switchTab("result");
   state.cancelBatch = false;
 
-  const refCfgBase = (document.getElementById("optRefLikeness")?.checked && refState.stagedInputName)
-    ? { inputName: refState.stagedInputName, denoise: Number(document.getElementById("refDenoise")?.value) || 0.72 }
-    : null;
+  let refCfgBase = null;   // 닮음 유지일 때만 그림을 서버에 잠깐 올린다
+  if (document.getElementById("optRefLikeness")?.checked && refState.dataUrl) {
+    try {
+      const staged = await postJson("/mobile_api/reference/stage", { image_data_url: refState.dataUrl });
+      refCfgBase = { inputName: staged.input_name, denoise: Number(document.getElementById("refDenoise")?.value) || 0.72 };
+    } catch (e) { toast("레퍼런스 업로드 실패: " + e.message); return; }
+  }
   const queued = await queueMany(count, async (i) => {
     const seed = (hasFixedSeed && count === 1) ? Math.floor(rawSeed) : Math.floor(Math.random() * 1e14);
     if (raFeatureOn() && (document.getElementById("raPerGen")?.checked || !raState.current)) raRoll(false);
@@ -4748,7 +4766,7 @@ async function runGeminiCharLookup() {
 }
 
 /* ===== 레퍼런스: 그림 1장으로 외형 태그 추출 · 닮음 유지(i2i) ===== */
-const refState = { dataUrl: "", stagedInputName: "" };
+const refState = { dataUrl: "" };
 function openRefModal() { document.getElementById("refModal").classList.add("show"); }
 function closeRefModal() { document.getElementById("refModal").classList.remove("show"); }
 function updateRefButton() {
@@ -4763,20 +4781,14 @@ async function onRefFileSelected(ev) {
   ev.target.value = "";
   if (!file) return;
   const dataUrl = await blobToDataUrl(file);
-  refState.dataUrl = dataUrl; refState.stagedInputName = "";
+  refState.dataUrl = dataUrl;
   const box = document.getElementById("refPreviewBox");
   box.innerHTML = "";
   const img = document.createElement("img");
   img.src = dataUrl; img.alt = "레퍼런스";
   img.style.cssText = "max-width:100%;max-height:220px;object-fit:contain;display:block";
   box.appendChild(img);
-  try {   // 닮음 유지용으로 서버에 바로 올려 둔다 (키 없이도 가능)
-    const data = await postJson("/mobile_api/reference/extract", { image_data_url: dataUrl, include_outfit: false });
-    refState.stagedInputName = data.input_name || "";
-    toast("레퍼런스 그림 준비됨");
-  } catch (e) { toast("레퍼런스 업로드 실패: " + e.message); }
 }
-let refPrev = null;
 async function extractRefPrompt(scope) {
   if (!refState.dataUrl) { toast("레퍼런스 그림을 먼저 선택하세요"); return; }
   const cfg = geminiCfg();
@@ -4786,7 +4798,6 @@ async function extractRefPrompt(scope) {
   btn.disabled = true; btn.textContent = "만드는 중";
   try {
     const data = await postAi("/mobile_api/reference/extract", { image_data_url: refState.dataUrl, scope, ...cfg }, btn);
-    refState.stagedInputName = data.input_name || refState.stagedInputName;
     const text = (data.tags || "").trim();
     if (!text) throw new Error("AI 응답이 비어 있습니다");
     const before = document.getElementById("freePositive").value;
@@ -4805,7 +4816,7 @@ function undoRefPrompt() {
 }
 function onRefToggleChange() {
   const lk = document.getElementById("optRefLikeness");
-  if (lk.checked && !refState.stagedInputName) {
+  if (lk.checked && !refState.dataUrl) {
     lk.checked = false;
     toast("레퍼런스 그림을 먼저 선택하세요");
   }
@@ -5005,6 +5016,7 @@ async function bootstrap() {
     const localSaved = localStorage.getItem("anima_sora_presets_v2");
     if (data.presets?.categories?.length) state.presets = data.presets;
     else if (localSaved) state.presets = JSON.parse(localSaved);
+    await takeOverSavedSets(localSaved);
 
     fillSelect("selUnet", data.models.unets, ["anima-aesthetic-v1.1", "anima-base", "anima"]);
     // 지난번에 쓰던 모델·파라미터는 유저 프리셋(user_presets.json)에 저장돼 있다. 모델이 아직 설치돼 있으면 그걸 불러온다
