@@ -646,6 +646,21 @@
     .right-scroll .result-stage { flex: none; height: calc(100dvh - 264px); min-height: 360px; }
   }
   /* 큰 화면 보기 (결과 사진을 누르면 열림 · 핀치/휠 확대 · 드래그 이동 · 두 번 탭 확대) */
+  .ar-modal { max-width: 680px; height: 92dvh; display: flex; flex-direction: column; padding: 10px; overflow: hidden; }
+  .ar-view { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 8px; }
+  .ar-view[hidden] { display: none; }
+  .ar-bar { flex: none; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .ar-muted { font-size: 12px; color: var(--muted); }
+  .ar-muted dd { margin: 2px 0 8px; user-select: all; word-break: break-word; }
+  .ar-scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+  .ar-list { display: flex; flex-direction: column; gap: 10px; }
+  .ar-list > * { flex: none; }
+  .ar-card { display: block; width: 100%; padding: 0; text-align: left; background: rgba(127,127,127,.08); color: inherit; border: 1px solid rgba(127,127,127,.3); border-radius: 8px; overflow: hidden; cursor: pointer; }
+  .ar-card span { display: flex; justify-content: space-between; gap: 8px; padding: 6px 8px; }
+  .ar-card small { color: var(--muted); white-space: nowrap; }
+  .ar-card img, #arShots img { display: block; width: 100%; background: #000; }
+  .ar-card img { aspect-ratio: 640 / 438; object-fit: contain; }
+  #arShots img { height: auto; min-height: 120px; }
   #imgViewer { position: fixed; inset: 0; z-index: 9999; background: rgba(0,0,0,0.94); display: none; touch-action: none; overflow: hidden; }
   #imgViewer.show { display: block; }
   #imgViewer .iv-in { position: absolute; left: 0; right: 0; top: max(env(safe-area-inset-top), 36px); bottom: max(env(safe-area-inset-bottom), 52px); overflow: hidden; }
@@ -1466,17 +1481,39 @@ monochrome, greyscale, sepia, comic, western comics, (anime screenshot:0.65), cg
 </div>
 
 <div class="modal-bg" id="artistModal" onclick="if(event.target===this) closeArtistModal()">
-  <div class="modal" style="max-width:980px;height:90dvh;display:flex;flex-direction:column;gap:8px">
-    <div style="display:flex;gap:6px;align-items:center">
-      <input type="search" id="arSearch" placeholder="작가 이름 검색" style="flex:1;min-width:0" oninput="arFilter()" />
-      <button class="mini-btn" onclick="closeArtistModal()">닫기</button>
+  <div class="modal ar-modal">
+    <div id="arListView" class="ar-view">
+      <div class="ar-bar">
+        <b style="margin-right:auto">ANIMA 추천 아티스트</b>
+        <span id="arCount" class="ar-muted"></span>
+        <button class="mini-btn" onclick="closeArtistModal()">닫기</button>
+      </div>
+      <div class="ar-bar">
+        <select id="arBatch" aria-label="편" onchange="arFilter()"><option value="">전체 편</option></select>
+        <select id="arSort" aria-label="정렬" onchange="arSortChange()"><option value="cur">현재정렬</option><option value="abc">알파벳정렬</option><option value="rnd">랜덤정렬</option></select>
+        <input type="search" id="arSearch" placeholder="작가 검색" style="flex:1;min-width:120px" oninput="arFilter()" />
+      </div>
+      <div id="arScroll" class="ar-scroll">
+        <details class="ar-muted"><summary>공통 생성 설정</summary><dl id="arSettings"></dl></details>
+        <div id="arGrid" class="ar-list"></div>
+        <div class="ar-bar" style="justify-content:center">
+          <button class="mini-btn" id="arPrev" onclick="arGo(-1)">이전</button>
+          <span id="arPage" class="ar-muted"></span>
+          <button class="mini-btn" id="arNext" onclick="arGo(1)">다음</button>
+        </div>
+      </div>
     </div>
-    <div style="font-size:12px;color:var(--muted)">그림을 누르면 다른 예시로 넘어가고, 이름을 누르면 그 작가 한 명이 프롬프트 끝에 붙습니다.</div>
-    <div id="arGrid" style="flex:1;overflow:auto;display:grid;gap:8px;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));align-content:start"></div>
-    <div style="display:flex;gap:8px;align-items:center;justify-content:center">
-      <button class="mini-btn" onclick="arGo(-1)">이전</button>
-      <span id="arPage" style="font-size:12px;color:var(--muted)"></span>
-      <button class="mini-btn" onclick="arGo(1)">다음</button>
+    <div id="arDetailView" class="ar-view" hidden>
+      <div class="ar-bar">
+        <b id="arName" style="margin-right:auto"></b>
+        <button class="mini-btn accent" onclick="arPick()">프롬프트에 넣기</button>
+        <button class="mini-btn" id="arCopy" onclick="arCopyTag()">@태그 복사</button>
+        <span id="arLinks" class="ar-muted"></span>
+        <button class="mini-btn" id="arPrevA" aria-label="이전 작가" onclick="arShow(arState.cur-1)">←</button>
+        <button class="mini-btn" id="arNextA" aria-label="다음 작가" onclick="arShow(arState.cur+1)">→</button>
+        <button class="mini-btn" onclick="history.back()">뒤로</button>
+      </div>
+      <div id="arShots" class="ar-scroll ar-list"></div>
     </div>
   </div>
 </div>
@@ -3336,11 +3373,14 @@ function raRoll(showToast) {
   if (!raState.pool.length) { if (showToast) toast("랜덤 작가 목록이 비어 있습니다"); return; }
   raSet(raWeighted(raState.pool[Math.floor(Math.random() * raState.pool.length)]));
 }
-// ---- 작가 고르기 창: 그림은 Cloudflare에서, 없으면 GitHub Pages에서 바로 읽는다 (서버에 저장 안 함) ----
+// ---- 작가 고르기 창: artist-tag 사이트와 같은 구성. 그림은 Cloudflare(없으면 GitHub Pages)에서 바로 읽는다 ----
 const AR_BASES = ["https://anima-artists.npet.workers.dev/img/", "https://miyabi36.github.io/artist-tag/anima/img/"];
-const AR_SIZE = 40;
-const arState = { all: null, list: [], page: 0, base: 0 };
-function arImg(img, file) {
+const AR_SIZE = 60;
+const arState = { all: null, list: [], page: 0, base: 0, cur: 0, rnd: new Map(), scroll: 0 };
+function arEl(tag, props) { return Object.assign(document.createElement(tag), props || {}); }
+function arImg(file, alt) {
+  const img = arEl("img", { loading: "lazy", alt });
+  if (!file) return img;
   img.dataset.base = arState.base;
   img.onerror = () => {
     const next = Number(img.dataset.base) + 1;
@@ -3348,47 +3388,100 @@ function arImg(img, file) {
     arState.base = next; img.dataset.base = next; img.src = AR_BASES[next] + file;
   };
   img.src = AR_BASES[arState.base] + file;
+  return img;
 }
 async function openArtistModal() {
+  arListOnly();
   document.getElementById("artistModal").classList.add("show");
-  if (arState.all) return;
+  if (arState.all) { document.getElementById("arScroll").scrollTop = arState.scroll; return; }
   try {
-    const r = await fetch(apiUrl("/mobile_api/artists"));
+    const r = await fetch(apiUrl("/mobile_api/artists"), { cache: "no-cache" });
     if (!r.ok) throw new Error("HTTP " + r.status);
-    arState.all = await r.json();
+    const d = await r.json();
+    arState.all = d.a;
+    const batches = [...new Set(d.a.flatMap(a => a[2]))].sort((x, y) => x - y);
+    document.getElementById("arBatch").append(...batches.map(b => arEl("option", { value: b, textContent: b + "편" })));
+    document.getElementById("arSettings").replaceChildren(...d.s.flatMap(([k, v, note]) =>
+      [arEl("dt", { textContent: note ? `${k} — ${note}` : k }), arEl("dd", { textContent: v })]));
     arFilter();
   } catch (e) { toast("작가 목록을 불러오지 못했습니다: " + e.message); }
 }
-function closeArtistModal() { document.getElementById("artistModal").classList.remove("show"); }
+function arListOnly() {
+  document.getElementById("arDetailView").hidden = true;
+  document.getElementById("arListView").hidden = false;
+  document.getElementById("arShots").replaceChildren();
+}
+function closeArtistModal() {
+  document.getElementById("arScroll").scrollTop && (arState.scroll = document.getElementById("arScroll").scrollTop);
+  // 상세 화면에서 닫으면 뒤로가기 기록 두 단계(상세·창)를 같이 정리한다
+  const top = navStack[navStack.length - 1];
+  if (top && top.kind === "artistDetail") { navStack.splice(-2); navSilent++; try { history.go(-2); } catch (_) { navSilent--; } }
+  document.getElementById("artistModal").classList.remove("show");
+}
+function arSortChange() {
+  if (document.getElementById("arSort").value === "rnd") arState.rnd = new Map((arState.all || []).map(a => [a, Math.random()]));
+  arFilter();
+}
 function arFilter() {
   const q = document.getElementById("arSearch").value.trim().toLowerCase().replace(/^@/, "").replace(/_/g, " ");
-  arState.list = (arState.all || []).filter(a => !q || a[0].toLowerCase().replace(/_/g, " ").includes(q));
-  arState.page = 0; arRender();
+  const b = Number(document.getElementById("arBatch").value), m = document.getElementById("arSort").value;
+  const list = (arState.all || []).filter(a => (!q || a[0].toLowerCase().replace(/_/g, " ").includes(q)) && (!b || a[2].includes(b)));
+  if (m === "abc") list.sort((x, y) => x[0].localeCompare(y[0], "en", { sensitivity: "base" }));
+  else if (m === "rnd") list.sort((x, y) => arState.rnd.get(x) - arState.rnd.get(y));
+  arState.list = list; arState.page = 0; arRender();
 }
 function arGo(d) { arState.page += d; arRender(); }
 function arRender() {
   const pages = Math.max(1, Math.ceil(arState.list.length / AR_SIZE));
   arState.page = Math.max(0, Math.min(arState.page, pages - 1));
-  const grid = document.getElementById("arGrid");
-  grid.replaceChildren(...arState.list.slice(arState.page * AR_SIZE, (arState.page + 1) * AR_SIZE).map(([name, files]) => {
-    const card = document.createElement("div");
-    card.style.cssText = "display:flex;flex-direction:column;gap:4px;min-width:0";
-    const img = document.createElement("img");
-    img.loading = "lazy"; img.alt = name;
-    img.style.cssText = "width:100%;aspect-ratio:2/3;object-fit:cover;border-radius:8px;cursor:pointer;background:rgba(127,127,127,.15)";
-    let k = 0;
-    if (files.length) arImg(img, files[0]);
-    img.onclick = () => { if (files.length > 1) arImg(img, files[k = (k + 1) % files.length]); };
-    const btn = document.createElement("button");
-    btn.className = "mini-btn"; btn.textContent = name; btn.style.cssText = "width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap";
-    btn.onclick = () => arPick(name);
-    card.append(img, btn);
+  const start = arState.page * AR_SIZE;
+  document.getElementById("arGrid").replaceChildren(...arState.list.slice(start, start + AR_SIZE).map((a, k) => {
+    const [name, files, batches] = a;
+    const card = arEl("button", { type: "button", className: "ar-card", onclick: () => arOpen(start + k) });
+    const cap = arEl("span");
+    cap.append(arEl("b", { textContent: name }), arEl("small", { textContent: `${batches.join(",")}편 · ${files.length}장` }));
+    card.append(arImg(files[0], name), cap);
     return card;
   }));
-  grid.scrollTop = 0;
-  document.getElementById("arPage").textContent = `${arState.page + 1} / ${pages} · ${arState.list.length.toLocaleString()}명`;
+  document.getElementById("arScroll").scrollTop = arState.scroll = 0;
+  document.getElementById("arCount").textContent = `${arState.list.length.toLocaleString()}명`;
+  document.getElementById("arPage").textContent = `${arState.page + 1} / ${pages}`;
+  document.getElementById("arPrev").disabled = arState.page === 0;
+  document.getElementById("arNext").disabled = arState.page === pages - 1;
 }
-function arPick(name) {
+function arOpen(i) {
+  arState.scroll = document.getElementById("arScroll").scrollTop;
+  navPush({ kind: "artistDetail" });
+  document.getElementById("arListView").hidden = true;
+  document.getElementById("arDetailView").hidden = false;
+  arShow(i);
+}
+function arShow(i) {
+  if (i < 0 || i >= arState.list.length) return;
+  arState.cur = i;
+  const [name, files, , urls] = arState.list[i];
+  document.getElementById("arName").textContent = name;
+  document.getElementById("arCopy").textContent = "@태그 복사";
+  const links = (urls || []).filter(u => /^https:\/\//.test(u));
+  document.getElementById("arLinks").replaceChildren(...links.flatMap((u, k) =>
+    [arEl("a", { href: u, target: "_blank", rel: "noopener noreferrer", textContent: "원글" + (links.length > 1 ? k + 1 : "") }), " "]));
+  const shots = document.getElementById("arShots");
+  shots.replaceChildren(...files.map(f => arImg(f, name)));
+  shots.scrollTop = 0;
+  document.getElementById("arPrevA").disabled = i === 0;
+  document.getElementById("arNextA").disabled = i === arState.list.length - 1;
+}
+function arDetailBack() {
+  arListOnly();
+  document.getElementById("arScroll").scrollTop = arState.scroll;
+}
+async function arCopyTag() {
+  const tag = "@" + arState.list[arState.cur][0];
+  try { await navigator.clipboard.writeText(tag); document.getElementById("arCopy").textContent = "복사됨"; }
+  catch (_) { toast("복사하지 못했습니다: " + tag); }
+}
+function arPick() {
+  const name = arState.list[arState.cur][0];
   document.getElementById("raEnabled").checked = true;
   document.getElementById("raPerGen").checked = false;     // 고른 작가가 생성 때 바뀌지 않게
   document.getElementById("randArtCard").style.display = "";
@@ -6106,6 +6199,8 @@ function navPush(entry) {
     const e = navStack.pop();
     if (!e) return;
     if (e.kind === "modal") document.getElementById(e.id)?.classList.remove("show");
+    else if (e.kind === "viewer") window.closeImgViewer?.(true);
+    else if (e.kind === "artistDetail") arDetailBack();
     else if (e.kind === "tab") { navRestoring = true; try { switchTab(e.prev); } finally { navRestoring = false; } }
   });
   const orig = window.switchTab;
@@ -6232,10 +6327,15 @@ loadWildcardData();
   }
   function open(src) {
     img.onload = fit; img.src = src; box.classList.add("show"); if (img.complete && img.naturalWidth) fit();
-    history.pushState({ iv: 1 }, "");
+    navPush({ kind: "viewer" });
   }
-  function close(fromPop) { if (!box.classList.contains("show")) return; box.classList.remove("show"); img.removeAttribute("src"); if (!fromPop && history.state && history.state.iv) history.back(); }
-  window.addEventListener("popstate", () => close(true));
+  function close(fromPop) {
+    if (!box.classList.contains("show")) return;
+    box.classList.remove("show"); img.removeAttribute("src");
+    const top = navStack[navStack.length - 1];
+    if (!fromPop && top && top.kind === "viewer") { navStack.pop(); navSilent++; try { history.back(); } catch (_) { navSilent--; } }
+  }
+  window.closeImgViewer = close;
   xbtn.onclick = () => close();
   document.addEventListener("keydown", e => { if (e.key === "Escape") close(); });
   document.getElementById("resultStage").addEventListener("click", e => {
