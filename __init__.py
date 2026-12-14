@@ -748,6 +748,12 @@ async def get_random_artists(request: web.Request) -> web.Response:
     return web.json_response({"artists": _read_artist_list(RANDOM_ARTISTS_DEFAULT), "source": "default"})
 
 
+@routes.get("/mobile_api/artists")
+async def get_artist_samples(request: web.Request) -> web.Response:
+    """작가 고르기 창의 [이름, [예시 그림 파일]] 목록. 그림 자체는 서버에 두지 않는다."""
+    return web.FileResponse(WEB_DIR / "artists.json", headers={"Cache-Control": "no-cache"})
+
+
 @routes.post("/mobile_api/random_artists")
 async def save_random_artists(request: web.Request) -> web.Response:
     try:
@@ -3202,7 +3208,7 @@ async def presets_sync_status(request: web.Request) -> web.Response:
 UPDATE_REPO = os.environ.get("ANIMA_UPDATE_REPO", "miyabi36/anima-sora").strip()
 UPDATE_BRANCH = os.environ.get("ANIMA_UPDATE_BRANCH", "main").strip()
 UPDATE_EXT = {".py", ".html", ".txt", ".md"}
-UPDATE_SKIP = {"user_presets.json", "default_presets.json", "danbooru.csv", "random_artists.txt"}
+UPDATE_SKIP = {"user_presets.json", "default_presets.json", "danbooru.csv"}
 _UPDATE_CACHE: dict = {"at": 0.0, "files": None}
 
 

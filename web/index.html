@@ -672,6 +672,7 @@
       <span id="statusText" style="font-size:12px;color:var(--muted);white-space:nowrap">연결 중</span>
       <button class="pill-btn" onclick="openAitagModal()" id="btnAitag">AI TAG</button>
       <button class="pill-btn" id="btnRefMode" onclick="openRefModal()">레퍼런스</button>
+      <button class="pill-btn" onclick="openArtistModal()">작가</button>
       <button class="pill-btn" id="btnCloud" onclick="toggleCloudSave()">클라우드 저장</button>
     </div>
   </header>
@@ -770,17 +771,17 @@ monochrome, greyscale, sepia, comic, western comics, (anime screenshot:0.65), cg
       <!-- Random artists (랜덤작태) -->
       <div class="card" id="randArtCard" style="display:none">
         <div class="prompt-bar-head" style="margin-bottom:6px">
-          <span>랜덤 작가 (프롬프트 끝에 붙음 · 설정에서 끄기)</span>
+          <span>작가 한 명 (프롬프트 끝에 붙음 · 설정에서 끄기)</span>
           <span style="font-size:11px;color:var(--muted)" id="raPoolInfo">목록 불러오는 중</span>
         </div>
         <div class="ra-grid">
-          <label class="field"><span>인원</span><div class="ra-pair"><input type="number" id="raMin" min="1" max="30" value="2" onchange="raSave()" /><i>~</i><input type="number" id="raMax" min="1" max="30" value="5" onchange="raSave()" /></div></label>
-          <label class="field"><span>가중치</span><div class="ra-pair"><input type="number" id="raWMin" min="0.05" max="2" step="0.05" value="0.3" onchange="raSave()" /><i>~</i><input type="number" id="raWMax" min="0.05" max="2" step="0.05" value="1" onchange="raSave()" /></div></label>
+          <label class="field"><span>가중치</span><div class="ra-pair"><input type="number" id="raWMin" min="0.05" max="2" step="0.05" value="1" onchange="raSave()" /><i>~</i><input type="number" id="raWMax" min="0.05" max="2" step="0.05" value="1" onchange="raSave()" /></div></label>
         </div>
         <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);margin:6px 0"><input type="checkbox" id="raPerGen" onchange="raSave()" /> 생성할 때마다 새로 뽑기 (여러 장이면 장마다 다른 작가)</label>
         <div class="ra-current" id="raCurrent">아직 뽑지 않았습니다</div>
         <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px">
           <button class="mini-btn accent" onclick="raRoll(true)">뽑기</button>
+          <button class="mini-btn" onclick="openArtistModal()">작가 고르기</button>
           <button class="mini-btn" onclick="raToFree()">직접 입력에 붙이기</button>
           <button class="mini-btn" onclick="raEditList()">목록 편집</button>
         </div>
@@ -950,7 +951,7 @@ monochrome, greyscale, sepia, comic, western comics, (anime screenshot:0.65), cg
       <div class="card">
         <div class="card-title">문법 설정</div>
         <div class="toggle-row">
-          <span>랜덤 작가 사용 (켜면 블록 탭에 랜덤 작가 칸이 보이고 프롬프트 끝에 붙음)</span>
+          <span>작가 태그 사용 (켜면 블록 탭에 랜덤 작가 칸이 보이고 프롬프트 끝에 붙음)</span>
           <input type="checkbox" id="raEnabled" onchange="raApplyFeature(); raSave(); assemblePrompt()" />
         </div>
         <div style="font-size:12px;color:var(--muted);margin-bottom:8px">부정 프롬프트(UC)는 블록 탭의 프롬프트 칸에서 씁니다 <button class="mini-btn" onclick="switchTab('blocks'); setTimeout(()=>document.getElementById('negativePrompt').focus(), 50)">바로 가기</button></div>
@@ -1461,6 +1462,22 @@ monochrome, greyscale, sepia, comic, western comics, (anime screenshot:0.65), cg
       </span>
     </div>
     <iframe id="aitagFrame" title="AI TAG" referrerpolicy="no-referrer" allow="clipboard-write" style="flex:1;width:100%;border:1px solid var(--border);border-radius:var(--r-md);background:#fff"></iframe>
+  </div>
+</div>
+
+<div class="modal-bg" id="artistModal" onclick="if(event.target===this) closeArtistModal()">
+  <div class="modal" style="max-width:980px;height:90dvh;display:flex;flex-direction:column;gap:8px">
+    <div style="display:flex;gap:6px;align-items:center">
+      <input type="search" id="arSearch" placeholder="작가 이름 검색" style="flex:1;min-width:0" oninput="arFilter()" />
+      <button class="mini-btn" onclick="closeArtistModal()">닫기</button>
+    </div>
+    <div style="font-size:12px;color:var(--muted)">그림을 누르면 다른 예시로 넘어가고, 이름을 누르면 그 작가 한 명이 프롬프트 끝에 붙습니다.</div>
+    <div id="arGrid" style="flex:1;overflow:auto;display:grid;gap:8px;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));align-content:start"></div>
+    <div style="display:flex;gap:8px;align-items:center;justify-content:center">
+      <button class="mini-btn" onclick="arGo(-1)">이전</button>
+      <span id="arPage" style="font-size:12px;color:var(--muted)"></span>
+      <button class="mini-btn" onclick="arGo(1)">다음</button>
+    </div>
   </div>
 </div>
 
@@ -3286,7 +3303,7 @@ async function queueWorkflow(wf, seed) {
 }
 
 // ---------------- 랜덤 작가 (랜덤작태) ----------------
-const RA_LS = "anima_sora_randart_v1";
+const RA_LS = "anima_sora_randart_v2";      // v2: 작가 한 명만
 const raState = { pool: [], source: "", current: "" };
 function raFmt(name) {
   const n = String(name).replace(/_/g, " ").replace(/\s+/g, " ").trim()
@@ -3303,23 +3320,81 @@ function raApplyFeature() {
   document.getElementById("randArtCard").style.display = on ? "" : "none";
   if (on && !raState.current && raState.pool.length) raRoll(false);
 }
-function raRoll(showToast) {
-  if (!raState.pool.length) { if (showToast) toast("랜덤 작가 목록이 비어 있습니다"); return; }
-  let mn = Math.round(raNum("raMin", 2, 1, 30)), mx = Math.round(raNum("raMax", 5, 1, 30));
-  if (mn > mx) [mn, mx] = [mx, mn];
-  let wl = raNum("raWMin", 0.3, 0.05, 2), wh = raNum("raWMax", 1, 0.05, 2);
+function raWeighted(name) {
+  let wl = raNum("raWMin", 1, 0.05, 2), wh = raNum("raWMax", 1, 0.05, 2);
   if (wl > wh) [wl, wh] = [wh, wl];
-  const n = Math.min(raState.pool.length, mn + Math.floor(Math.random() * (mx - mn + 1)));
-  const picked = new Set();
-  while (picked.size < n) picked.add(raState.pool[Math.floor(Math.random() * raState.pool.length)]);
-  raState.current = [...picked].map(a => {
-    const w = Math.round((wl + Math.random() * (wh - wl)) * 100) / 100;
-    return Math.abs(w - 1) < 0.005 ? raFmt(a) : `(${raFmt(a)}:${w})`;
-  }).join(", ");
-  document.getElementById("raCurrent").textContent = raState.current;
+  const w = Math.round((wl + Math.random() * (wh - wl)) * 100) / 100;
+  return Math.abs(w - 1) < 0.005 ? raFmt(name) : `(${raFmt(name)}:${w})`;
+}
+function raSet(text) {
+  raState.current = text;
+  document.getElementById("raCurrent").textContent = text;
   raSave();
   assemblePrompt();
-
+}
+function raRoll(showToast) {
+  if (!raState.pool.length) { if (showToast) toast("랜덤 작가 목록이 비어 있습니다"); return; }
+  raSet(raWeighted(raState.pool[Math.floor(Math.random() * raState.pool.length)]));
+}
+// ---- 작가 고르기 창: 그림은 Cloudflare에서, 없으면 GitHub Pages에서 바로 읽는다 (서버에 저장 안 함) ----
+const AR_BASES = ["https://anima-artists.npet.workers.dev/img/", "https://miyabi36.github.io/artist-tag/anima/img/"];
+const AR_SIZE = 40;
+const arState = { all: null, list: [], page: 0, base: 0 };
+function arImg(img, file) {
+  img.dataset.base = arState.base;
+  img.onerror = () => {
+    const next = Number(img.dataset.base) + 1;
+    if (next >= AR_BASES.length) { img.onerror = null; return; }
+    arState.base = next; img.dataset.base = next; img.src = AR_BASES[next] + file;
+  };
+  img.src = AR_BASES[arState.base] + file;
+}
+async function openArtistModal() {
+  document.getElementById("artistModal").classList.add("show");
+  if (arState.all) return;
+  try {
+    const r = await fetch(apiUrl("/mobile_api/artists"));
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    arState.all = await r.json();
+    arFilter();
+  } catch (e) { toast("작가 목록을 불러오지 못했습니다: " + e.message); }
+}
+function closeArtistModal() { document.getElementById("artistModal").classList.remove("show"); }
+function arFilter() {
+  const q = document.getElementById("arSearch").value.trim().toLowerCase().replace(/^@/, "").replace(/_/g, " ");
+  arState.list = (arState.all || []).filter(a => !q || a[0].toLowerCase().replace(/_/g, " ").includes(q));
+  arState.page = 0; arRender();
+}
+function arGo(d) { arState.page += d; arRender(); }
+function arRender() {
+  const pages = Math.max(1, Math.ceil(arState.list.length / AR_SIZE));
+  arState.page = Math.max(0, Math.min(arState.page, pages - 1));
+  const grid = document.getElementById("arGrid");
+  grid.replaceChildren(...arState.list.slice(arState.page * AR_SIZE, (arState.page + 1) * AR_SIZE).map(([name, files]) => {
+    const card = document.createElement("div");
+    card.style.cssText = "display:flex;flex-direction:column;gap:4px;min-width:0";
+    const img = document.createElement("img");
+    img.loading = "lazy"; img.alt = name;
+    img.style.cssText = "width:100%;aspect-ratio:2/3;object-fit:cover;border-radius:8px;cursor:pointer;background:rgba(127,127,127,.15)";
+    let k = 0;
+    if (files.length) arImg(img, files[0]);
+    img.onclick = () => { if (files.length > 1) arImg(img, files[k = (k + 1) % files.length]); };
+    const btn = document.createElement("button");
+    btn.className = "mini-btn"; btn.textContent = name; btn.style.cssText = "width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap";
+    btn.onclick = () => arPick(name);
+    card.append(img, btn);
+    return card;
+  }));
+  grid.scrollTop = 0;
+  document.getElementById("arPage").textContent = `${arState.page + 1} / ${pages} · ${arState.list.length.toLocaleString()}명`;
+}
+function arPick(name) {
+  document.getElementById("raEnabled").checked = true;
+  document.getElementById("raPerGen").checked = false;     // 고른 작가가 생성 때 바뀌지 않게
+  document.getElementById("randArtCard").style.display = "";
+  raSet(raWeighted(name));
+  closeArtistModal();
+  toast("작가를 넣었습니다: " + name);
 }
 function raToFree() {
   if (!raState.current) { toast("먼저 뽑기를 누르세요"); return; }
@@ -3330,16 +3405,20 @@ function raToFree() {
 function raSave() {
   try {
     const d = { current: raState.current };
-    for (const id of ["raMin", "raMax", "raWMin", "raWMax"]) d[id] = document.getElementById(id).value;
+    for (const id of ["raWMin", "raWMax"]) d[id] = document.getElementById(id).value;
     for (const id of ["raEnabled", "raPerGen"]) d[id] = document.getElementById(id).checked;
     localStorage.setItem(RA_LS, JSON.stringify(d));
   } catch (_) {}
 }
 async function raInit() {
   try {
-    const d = JSON.parse(localStorage.getItem(RA_LS) || "null");
+    let d = JSON.parse(localStorage.getItem(RA_LS) || "null");
+    if (!d) {      // 예전(여러 명) 설정에서는 켜짐 여부만 가져온다
+      const old = JSON.parse(localStorage.getItem("anima_sora_randart_v1") || "null");
+      if (old) d = { raEnabled: old.raEnabled, raPerGen: old.raPerGen };
+    }
     if (d) {
-      for (const id of ["raMin", "raMax", "raWMin", "raWMax"]) if (d[id] != null) document.getElementById(id).value = d[id];
+      for (const id of ["raWMin", "raWMax"]) if (d[id] != null) document.getElementById(id).value = d[id];
       for (const id of ["raEnabled", "raPerGen"]) document.getElementById(id).checked = !!d[id];
       raState.current = d.current || "";
       if (raState.current) document.getElementById("raCurrent").textContent = raState.current;
