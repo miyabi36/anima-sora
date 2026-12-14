@@ -646,7 +646,10 @@
     .right-scroll .result-stage { flex: none; height: calc(100dvh - 264px); min-height: 360px; }
   }
   /* 큰 화면 보기 (결과 사진을 누르면 열림 · 핀치/휠 확대 · 드래그 이동 · 두 번 탭 확대) */
-  .ar-modal { max-width: 680px; height: 92dvh; display: flex; flex-direction: column; padding: 10px; overflow: hidden; }
+  .modal.ar-modal { width: 100%; max-width: 100%; height: 100dvh; max-height: 100dvh; margin: 0; border: 0; border-radius: 0; display: flex; flex-direction: column; overflow: hidden;
+    padding: calc(10px + env(safe-area-inset-top)) 10px calc(8px + env(safe-area-inset-bottom)); }
+  .ar-view > .ar-bar, .ar-scroll > * { width: 100%; max-width: 1320px; margin-left: auto; margin-right: auto; }
+  .ar-card img, #arShots img { max-height: 80dvh; object-fit: contain; }
   .ar-view { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 8px; }
   .ar-view[hidden] { display: none; }
   .ar-bar { flex: none; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
