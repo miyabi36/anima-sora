@@ -2130,7 +2130,7 @@ function isTurbo12b() { return /turbo[-_ ]?v?1\.2b/i.test(document.getElementByI
 const WAI_HIRES = { scale: 1.5, steps: 20, denoise: 0.4 };
 function isWai() { return /wai(?!fu)/i.test(document.getElementById("selUnet")?.value || ""); }
 function upscaleAvailable() { return isWai() ? !!state.hiresModel : !!state.capabilities.rtx_upscale; }
-function defaultUpscale() { return upscaleAvailable() && !isTurbo12b() && !isNaiTurbo(); }
+function defaultUpscale() { return upscaleAvailable() && !isTurbo12b() && !isNaiTurbo() && !isNai2d(); }
 function syncUpscaleToggle() {
   const el = document.getElementById("optUpscale");
   el.checked = defaultUpscale(); el.disabled = !upscaleAvailable();
@@ -2148,7 +2148,11 @@ async function loadHiresModel() {
 // naiANIMA Turbo: 9 steps · CFG 1 · euler · simple · 1088×1344 · SpectrumSPDKSampler
 const NAI_SPD = { split_mode: "single", spd_scale: 0.5, spd_sigma: 0.89, adaptive_smc_alpha: 0 };
 function isNaiTurbo() { return /naiANIMA.*turbo/i.test(document.getElementById("selUnet")?.value || ""); }
+// naiANIMA 2D (NAIA2.0 anima_engine 값): 27 steps · CFG 4.8 · euler · simple · 960×1408 · RescaleCFG 0.5 · SpectrumSPDKSampler
+const NAI2D_SPD = { split_mode: "single", spd_scale: 1.0, spd_sigma: 0.7, adaptive_smc_alpha: 0 };
+function isNai2d() { return /naiANIMA2d/i.test(document.getElementById("selUnet")?.value || ""); }
 function modelDefaults() {
+  if (isNai2d()) return { steps: 27, cfg: 4.8, sampler: "euler", scheduler: "simple", w: 960, h: 1408 };
   if (isNaiTurbo()) return { steps: 9, cfg: 1, sampler: "euler", scheduler: "simple", w: 1088, h: 1344 };
   if (isTurbo12b()) return { steps: 8, cfg: 1, sampler: "euler", scheduler: "simple", w: 1200, h: 1800 };
   // WAI Anima 권장: Steps 20~30 · CFG 4~5 · Euler a · Normal
@@ -3276,6 +3280,11 @@ function buildWorkflowPrompt(seed, posOverride = null, negOverride = null, i2iCo
     const lid = String(nextId++);
     wf[lid] = { class_type: "LoraLoaderModelOnly", inputs: { model: modelRef, lora_name: lora.name, strength_model: lora.strength } };
     modelRef = [lid, 0];
+  }
+
+  if (isNai2d()) {
+    wf["87"] = { class_type: "RescaleCFG", inputs: { multiplier: 0.5, model: modelRef } };
+    modelRef = ["87", 0];
   }
 
   let posInput = pos;
@@ -6307,8 +6316,9 @@ async function spectrumInstall() {
   finally { btn.disabled = false; }
 }
 function samplerNode(inputs, clipRef) {
-  if (isNaiTurbo() && state.capabilities.spectrum && !(inputs.denoise !== undefined && inputs.denoise < 1))
-    return { class_type: "SpectrumSPDKSampler", inputs: { ...inputs, ...NAI_SPD } };
+  const spd = isNaiTurbo() ? NAI_SPD : isNai2d() ? NAI2D_SPD : null;
+  if (spd && state.capabilities.spectrum && !(inputs.denoise !== undefined && inputs.denoise < 1))
+    return { class_type: "SpectrumSPDKSampler", inputs: { ...inputs, ...spd } };
   if (!spectrumActive() || (inputs.denoise !== undefined && inputs.denoise < 1)) return { class_type: "KSampler", inputs };
   return {
     class_type: "SpectrumKSampler",
