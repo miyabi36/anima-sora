@@ -2122,7 +2122,7 @@ function updateTurboNote(removed) {
   if (!isTurbo()) { el.style.display = "none"; return; }
   el.style.display = "block";
   const strip = document.getElementById("optTurboStrip")?.checked !== false;
-  el.textContent = `Turbo 모드 · 8 steps · CFG 1 · euler · simple · shift 3(기본) 고정${strip ? ` · 품질 태그 자동 제외${removed ? ` (${removed}개)` : ""}` : ""}`;
+  el.textContent = `Turbo 모드 · ${modelDefaults().steps} steps · CFG 1 · euler · simple · shift 3(기본) 고정${strip ? ` · 품질 태그 자동 제외${removed ? ` (${removed}개)` : ""}` : ""}`;
 }
 // Turbo 1.2b는 1200×1800 · RTX 업스케일 끔이 기본
 function isTurbo12b() { return /turbo[-_ ]?v?1\.2b/i.test(document.getElementById("selUnet")?.value || ""); }
@@ -2130,7 +2130,7 @@ function isTurbo12b() { return /turbo[-_ ]?v?1\.2b/i.test(document.getElementByI
 const WAI_HIRES = { scale: 1.5, steps: 20, denoise: 0.4 };
 function isWai() { return /wai(?!fu)/i.test(document.getElementById("selUnet")?.value || ""); }
 function upscaleAvailable() { return isWai() ? !!state.hiresModel : !!state.capabilities.rtx_upscale; }
-function defaultUpscale() { return upscaleAvailable() && !isTurbo12b(); }
+function defaultUpscale() { return upscaleAvailable() && !isTurbo12b() && !isNaiTurbo(); }
 function syncUpscaleToggle() {
   const el = document.getElementById("optUpscale");
   el.checked = defaultUpscale(); el.disabled = !upscaleAvailable();
@@ -2145,7 +2145,11 @@ async function loadHiresModel() {
     state.hiresModel = list.find(n => /anime[_-]?6b/i.test(n)) || "";
   } catch (_) { state.hiresModel = ""; }
 }
+// naiANIMA Turbo: 9 steps · CFG 1 · euler · simple · 1088×1344 · SpectrumSPDKSampler
+const NAI_SPD = { split_mode: "single", spd_scale: 0.5, spd_sigma: 0.89, adaptive_smc_alpha: 0 };
+function isNaiTurbo() { return /naiANIMA.*turbo/i.test(document.getElementById("selUnet")?.value || ""); }
 function modelDefaults() {
+  if (isNaiTurbo()) return { steps: 9, cfg: 1, sampler: "euler", scheduler: "simple", w: 1088, h: 1344 };
   if (isTurbo12b()) return { steps: 8, cfg: 1, sampler: "euler", scheduler: "simple", w: 1200, h: 1800 };
   // WAI Anima 권장: Steps 20~30 · CFG 4~5 · Euler a · Normal
   if (!isTurbo() && /wai/i.test(document.getElementById("selUnet")?.value || "")) return { steps: 25, cfg: 4.5, sampler: "euler_ancestral", scheduler: "normal", w: 1024, h: 1344 };
@@ -2217,7 +2221,8 @@ function turboSettingsWarn() {
   const steps = Number(document.getElementById("inpSteps").value), cfg = Number(document.getElementById("inpCfg").value);
   const sampler = document.getElementById("selSampler").value, sched = document.getElementById("selScheduler").value;
   const bad = [];
-  if (steps !== 8) bad.push(`steps ${steps}(권장 8${steps >= 12 ? ", 12~16이면 디테일이 무너짐" : ""})`);
+  const want = modelDefaults().steps;
+  if (steps !== want) bad.push(`steps ${steps}(권장 ${want}${steps >= 12 ? ", 12~16이면 디테일이 무너짐" : ""})`);
   if (cfg !== 1) bad.push(`CFG ${cfg}(권장 1)`);
   if (!["euler", "euler_ancestral"].includes(sampler)) bad.push(`sampler ${sampler}(권장 euler)`);
   if (sched !== "simple") bad.push(`scheduler ${sched}(권장 simple)`);
@@ -3674,11 +3679,11 @@ function applyOptNegative() {
   saveDraftPrompts(); assemblePrompt(); toast("부정 프롬프트에 적용했습니다");
 }
 function applyTurboSettings() {
-  document.getElementById("inpSteps").value = 8;
+  document.getElementById("inpSteps").value = modelDefaults().steps;
   document.getElementById("inpCfg").value = 1;
   const pick = (id, v) => { const el = document.getElementById(id); if ([...el.options].some(o => o.value === v)) el.value = v; };
   pick("selSampler", "euler"); pick("selScheduler", "simple");
-  toast("Turbo 권장 설정(8 steps · CFG 1 · euler · simple)으로 맞췄습니다");
+  toast(`Turbo 권장 설정(${modelDefaults().steps} steps · CFG 1 · euler · simple)으로 맞췄습니다`);
 }
 
 const WEBPQ_LS = "anima_sora_webp_quality_v1";
@@ -6302,6 +6307,8 @@ async function spectrumInstall() {
   finally { btn.disabled = false; }
 }
 function samplerNode(inputs, clipRef) {
+  if (isNaiTurbo() && state.capabilities.spectrum && !(inputs.denoise !== undefined && inputs.denoise < 1))
+    return { class_type: "SpectrumSPDKSampler", inputs: { ...inputs, ...NAI_SPD } };
   if (!spectrumActive() || (inputs.denoise !== undefined && inputs.denoise < 1)) return { class_type: "KSampler", inputs };
   return {
     class_type: "SpectrumKSampler",

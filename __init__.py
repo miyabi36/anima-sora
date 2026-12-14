@@ -2993,6 +2993,8 @@ def _away_rclone(*args: str) -> bytes:
 BUILTIN_WILDCARDS = {   # 설치 파일에 든 것과 똑같은 파일은 그대로 둠
     "0fadf76cebd5fa11b1bd213c323bd13a9fa352a5251d7b72ca4bb77b5a98a90b",   # danbooru_v46.yaml
     "0fd0a89f8b936383c1ab309a072492611d52f76f2a5fa47e01a41e594681a688",   # danbooru_tag_tree_v3_space-5.yaml
+    "b92a26078f258e27e3b9de5d009218bf88b4ad4fb3bec6605936a83868c7cbe4",   # anima_master_wildcards.yaml
+    "b8dc82fe70fe426cfd5c098d00dd871467389dac1a0fe99cbae4bb5eceec2ef2",   # Anima_Scenes_v1.txt
 }
 
 
@@ -3642,7 +3644,7 @@ def _guest_model() -> str | None:
     want = _guest_settings().get("model") or ""
     if want and want in _guest_models():
         return want
-    return _guest_pick("diffusion_models", r"turbo") or (sorted(_guest_models()) or [None])[-1]
+    return _guest_pick("diffusion_models", r"^anima-turbo") or _guest_pick("diffusion_models", r"turbo") or (sorted(_guest_models()) or [None])[-1]
 
 
 def _guest_clean_prompt(text: str, strip_quality: bool) -> str:
