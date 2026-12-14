@@ -3415,7 +3415,7 @@ async function optimizePrompt(positive, negative) {
 }
 // 생성 직전: 자동 최적화가 켜져 있으면 최적화한 프롬프트, 실패하면 원래 프롬프트
 async function finalPrompts(positive, negative) {
-  if (!document.getElementById("optAutoOptimize")?.checked || !positive || /==\s*(scenery|camera|style)\s*==/.test(positive)) return { positive, negative };
+  if (!document.getElementById("optAutoOptimize")?.checked || !positive || /==\s*(scenery|camera|style)\s*==|\\\([^\n]*,[^\n]*\\\)\./.test(positive)) return { positive, negative };
   try { const o = await optimizePrompt(positive, negative); return { positive: o.positive, negative: o.negative }; }
   catch (_) { return { positive, negative }; }
 }

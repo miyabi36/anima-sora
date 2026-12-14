@@ -2667,16 +2667,16 @@ async def canvas_erase_watermark(request: web.Request) -> web.Response:
 
 
 REF_FULL_TASK = (
-    "Instead of a written situation, you are given an anime illustration. Recreate it as faithfully as possible in the format above: "
-    "fill every field from what is actually visible (character, clothing, pose, hands, expression, held objects, background, "
-    "camera, lighting, art style) and do not invent details. After the format, add 5 to 10 detailed English sentences, "
-    "each on its own line and ending with a period, describing the whole scene and where everything is. "
-    "If the image contains nudity or sexual content, leave those aspects out. Output the prompt only."
+    "Instead of a written request, you are given an anime illustration. Write the prompt that recreates it as faithfully as possible, "
+    "following the format above exactly: the two header lines, one entity-binding block per character with every visible detail "
+    "(hair, eyes, clothing with colours, accessories, expression, pose, hands, held objects, framing), then the final sentences about "
+    "positions, background, camera and lighting. Use as many final sentences as needed to describe the whole picture. "
+    "Do not invent details. If the image contains nudity or sexual content, leave those aspects out. Output the prompt only."
 )
 REF_LOOK_TASK = (
-    "Instead of a written situation, you are given an anime illustration. Output only the character's appearance and clothing lines "
-    "(the 'has' and 'is wearing' sentences of the format above), so the same character can be drawn in another scene. "
-    "No global context, pose, expression, scenery, camera, lighting or style. "
+    "Instead of a written request, you are given an anime illustration. Output only the entity-binding block for each character "
+    "(one line each, ending with a period) with appearance and clothing tags, so the same character can be drawn in another scene. "
+    "No header lines, pose, expression, background sentences, camera or lighting. "
     "If the image contains nudity or sexual content, leave those aspects out. Output the prompt only."
 )
 
