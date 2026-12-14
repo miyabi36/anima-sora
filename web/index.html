@@ -1057,7 +1057,7 @@ monochrome, greyscale, sepia, comic, western comics, (anime screenshot:0.65), cg
         <label class="field"><span>동시에 생성할 장수 (한 번 실행에 N장씩, 1~16 · VRAM이 넉넉할 때 빨라짐)</span><input type="number" id="inpBatchSize" min="1" max="16" value="1" inputmode="numeric" onchange="saveBatchSize()" /></label>
         <label class="field"><span>한 번에 넣을 수 있는 최대 장수 (생성 버튼 옆 장수 칸 · 대기열 한도, 1~99999)</span><input type="number" id="inpBatchMax" min="1" max="99999" value="5000" inputmode="numeric" onchange="saveBatchMax()" /></label>
         <div class="toggle-row">
-          <span>RTX 2배 업스케일 + 색맞추기 (hm-mvgd-hm)</span>
+          <span id="upscaleLabel">RTX 2배 업스케일 + 색맞추기 (hm-mvgd-hm)</span>
           <input type="checkbox" id="optUpscale" checked />
         </div>
         <div class="toggle-row">
@@ -2126,11 +2126,29 @@ function updateTurboNote(removed) {
 }
 // Turbo 1.2b는 1200×1800 · RTX 업스케일 끔이 기본
 function isTurbo12b() { return /turbo[-_ ]?v?1\.2b/i.test(document.getElementById("selUnet")?.value || ""); }
-function defaultUpscale() { return !!state.capabilities.rtx_upscale && !isTurbo12b(); }
+// WAI Anima는 RTX 대신 Hires: R-ESRGAN 4x+ Anime6B로 키운 뒤 1.5배(이 이상은 안 함)에서 한 번 더 그린다
+const WAI_HIRES = { scale: 1.5, steps: 20, denoise: 0.4 };
+function isWai() { return /wai(?!fu)/i.test(document.getElementById("selUnet")?.value || ""); }
+function upscaleAvailable() { return isWai() ? !!state.hiresModel : !!state.capabilities.rtx_upscale; }
+function defaultUpscale() { return upscaleAvailable() && !isTurbo12b(); }
+function syncUpscaleToggle() {
+  const el = document.getElementById("optUpscale");
+  el.checked = defaultUpscale(); el.disabled = !upscaleAvailable();
+  document.getElementById("upscaleLabel").textContent = !isWai() ? "RTX 2배 업스케일 + 색맞추기 (hm-mvgd-hm)"
+    : `WAI Hires 1.5배 (R-ESRGAN 4x+ Anime6B · ${WAI_HIRES.steps} steps · denoise ${WAI_HIRES.denoise})` + (state.hiresModel ? "" : " · 업스케일러 파일 없음");
+}
+async function loadHiresModel() {
+  try {
+    const d = await (await fetch(apiUrl("/object_info/UpscaleModelLoader"), { cache: "no-store" })).json();
+    const spec = d.UpscaleModelLoader.input.required.model_name;
+    const list = Array.isArray(spec[0]) ? spec[0] : (spec[1] && spec[1].options) || [];
+    state.hiresModel = list.find(n => /anime[_-]?6b/i.test(n)) || "";
+  } catch (_) { state.hiresModel = ""; }
+}
 function modelDefaults() {
   if (isTurbo12b()) return { steps: 8, cfg: 1, sampler: "euler", scheduler: "simple", w: 1200, h: 1800 };
   // WAI Anima 권장: Steps 20~30 · CFG 4~5 · Euler a · Normal
-  if (!isTurbo() && /wai/i.test(document.getElementById("selUnet")?.value || "")) return { steps: 25, cfg: 4.5, sampler: "euler_ancestral", scheduler: "normal", w: 768, h: 1344 };
+  if (!isTurbo() && /wai/i.test(document.getElementById("selUnet")?.value || "")) return { steps: 25, cfg: 4.5, sampler: "euler_ancestral", scheduler: "normal", w: 1024, h: 1344 };
   return isTurbo()
     ? { steps: 8, cfg: 1, sampler: "euler", scheduler: "simple", w: 768, h: 1344 }
     : { steps: 28, cfg: 5, sampler: "er_sde", scheduler: "simple", w: 768, h: 1344 };
@@ -2186,7 +2204,7 @@ function onUnetChange(silent) {
   get("inpWidth").value = d.w; get("inpHeight").value = d.h; get("inpSeed").value = -1;
   const pick = (id, v) => { const el = get(id); if ([...el.options].some(o => o.value === v)) el.value = v; };
   pick("selSampler", d.sampler); pick("selScheduler", d.scheduler);
-  get("optUpscale").checked = defaultUpscale();
+  syncUpscaleToggle();
   state.preTurbo = null; state.turboApplied = false; state.turboWarned = "";
   syncUnetQuick(); renderRatioPickers(); syncEmptyFrame();
   if (!silent) saveLastGen();
@@ -3236,7 +3254,9 @@ function buildWorkflowPrompt(seed, posOverride = null, negOverride = null, i2iCo
   const sampler = document.getElementById("selSampler").value || "er_sde";
   const scheduler = document.getElementById("selScheduler").value || "simple";
   const useDp = document.getElementById("optDpRandom").checked && state.capabilities.dp_random && !(i2iConfig && i2iConfig.fixedPrompt);
-  const useUpscale = document.getElementById("optUpscale").checked && state.capabilities.rtx_upscale && !(i2iConfig && i2iConfig.noUpscale);
+  const wantUpscale = document.getElementById("optUpscale").checked && !(i2iConfig && i2iConfig.noUpscale);
+  const useUpscale = wantUpscale && state.capabilities.rtx_upscale && !isWai();
+  const useHires = wantUpscale && isWai() && !!state.hiresModel && !(i2iConfig && i2iConfig.inputName);
   const useColorMatch = useUpscale && state.capabilities.color_match;
   const useWebp = document.getElementById("optWebp").checked && (state.capabilities.save_webp || state.capabilities.anima_save);
 
@@ -3290,6 +3310,16 @@ function buildWorkflowPrompt(seed, posOverride = null, negOverride = null, i2iCo
   wf["14"] = { class_type: "VAEDecode", inputs: { samples: ["29", 0], vae: ["3", 0] } };
 
   let finalRef = ["14", 0];
+  if (useHires) {
+    const big = v => Math.round(v * WAI_HIRES.scale / 8) * 8;
+    wf["81"] = { class_type: "UpscaleModelLoader", inputs: { model_name: state.hiresModel } };
+    wf["82"] = { class_type: "ImageUpscaleWithModel", inputs: { upscale_model: ["81", 0], image: ["14", 0] } };
+    wf["83"] = { class_type: "ImageScale", inputs: { image: ["82", 0], upscale_method: "lanczos", width: big(width), height: big(height), crop: "disabled" } };
+    wf["84"] = { class_type: "VAEEncode", inputs: { pixels: ["83", 0], vae: ["3", 0] } };
+    wf["85"] = { class_type: "KSampler", inputs: { model: modelRef, positive: ["10", 0], negative: ["11", 0], latent_image: ["84", 0], seed, steps: WAI_HIRES.steps, cfg, sampler_name: sampler, scheduler, denoise: WAI_HIRES.denoise } };
+    wf["86"] = { class_type: "VAEDecode", inputs: { samples: ["85", 0], vae: ["3", 0] } };
+    finalRef = ["86", 0];
+  }
   if (useUpscale) {
     wf["16"] = {
       class_type: "RTXVideoSuperResolution",
@@ -5280,8 +5310,8 @@ async function bootstrap() {
 
     document.getElementById("optDpRandom").checked = !!data.capabilities.dp_random;
     document.getElementById("optDpRandom").disabled = !data.capabilities.dp_random;
-    document.getElementById("optUpscale").checked = defaultUpscale();
-    document.getElementById("optUpscale").disabled = !data.capabilities.rtx_upscale;
+    await loadHiresModel();
+    syncUpscaleToggle();
     document.getElementById("optWebp").checked = !!data.capabilities.save_webp;
     document.getElementById("optWebp").disabled = !data.capabilities.save_webp;
 
