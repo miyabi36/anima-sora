@@ -800,7 +800,7 @@ monochrome, greyscale, sepia, comic, western comics, (anime screenshot:0.65), cg
         <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px">
           <button class="mini-btn accent" onclick="raRoll(true)">뽑기</button>
           <button class="mini-btn" onclick="openArtistModal()">작가 고르기</button>
-          <button class="mini-btn" onclick="raToFree()">직접 입력에 붙이기</button>
+          <button class="mini-btn" onclick="raToFree()">프롬프트 칸에 넣기</button>
           <button class="mini-btn" onclick="raEditList()">목록 편집</button>
         </div>
       </div>
@@ -3485,22 +3485,33 @@ async function arCopyTag() {
 }
 function arPick() {
   const name = arState.list[arState.cur][0];
-  document.getElementById("raEnabled").checked = true;
-  document.getElementById("raPerGen").checked = false;     // 고른 작가가 생성 때 바뀌지 않게
-  document.getElementById("randArtCard").style.display = "";
-  raSet(raWeighted(name));
+  raInsert(raWeighted(name));
   closeArtistModal();
-  toast("작가를 넣었습니다: " + name);
+  toast("프롬프트 칸에 넣었습니다: " + name);
+}
+// 작가 태그를 프롬프트 칸에 글자로 넣는다. 전에 넣은 작가가 칸에 남아 있으면 그 자리를 바꾼다 (한 명만)
+function raInsert(text) {
+  const fp = document.getElementById("freePositive");
+  const old = raState.inserted;
+  if (old && fp.value.includes(old)) fp.value = fp.value.replace(old, () => text);
+  else {
+    const v = fp.value.trimEnd();
+    fp.value = !v ? text : /[,\n]$/.test(v) ? v + " " + text : /\.$/.test(v) ? v + "\n" + text : v + ", " + text;
+  }
+  raState.inserted = text;
+  // 따로 붙는 작가 줄은 끈다 (두 번 들어가지 않게)
+  document.getElementById("raEnabled").checked = false;
+  raApplyFeature(); raSave();
+  saveDraftPrompts(); assemblePrompt(); autoGrowPrompt();
 }
 function raToFree() {
   if (!raState.current) { toast("먼저 뽑기를 누르세요"); return; }
-  const fp = document.getElementById("freePositive");
-  fp.value = [fp.value.trim(), raState.current].filter(Boolean).join(", ");
-  saveDraftPrompts(); assemblePrompt(); toast("직접 입력에 붙였습니다");
+  raInsert(raState.current);
+  toast("프롬프트 칸에 넣었습니다");
 }
 function raSave() {
   try {
-    const d = { current: raState.current };
+    const d = { current: raState.current, inserted: raState.inserted };
     for (const id of ["raWMin", "raWMax"]) d[id] = document.getElementById(id).value;
     for (const id of ["raEnabled", "raPerGen"]) d[id] = document.getElementById(id).checked;
     localStorage.setItem(RA_LS, JSON.stringify(d));
@@ -3517,6 +3528,7 @@ async function raInit() {
       for (const id of ["raWMin", "raWMax"]) if (d[id] != null) document.getElementById(id).value = d[id];
       for (const id of ["raEnabled", "raPerGen"]) document.getElementById(id).checked = !!d[id];
       raState.current = d.current || "";
+      raState.inserted = d.inserted || "";
       if (raState.current) document.getElementById("raCurrent").textContent = raState.current;
     }
   } catch (_) {}
