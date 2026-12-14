@@ -3566,6 +3566,9 @@ _GUEST_MAX_PENDING = 3          # 외부인 작업이 동시에 이만큼 밀려
 # 비율별 세로형 크기(가로형은 가로·세로를 맞바꿈). 모두 약 100만 화소 안팎
 _GUEST_RATIOS = {"3:5": (768, 1280), "1:1": (1024, 1024), "9:16": (768, 1344), "3:4": (864, 1152),
                  "2:3": (832, 1248), "7:9": (896, 1152), "1:3": (576, 1728)}
+# Turbo 1.2b 는 1200×1800 급(약 216만 화소)
+_GUEST_RATIOS_12B = {"3:5": (1152, 1920), "1:1": (1472, 1472), "9:16": (1088, 1952), "3:4": (1248, 1664),
+                     "2:3": (1200, 1800), "7:9": (1312, 1680), "1:3": (864, 2592)}
 _GUEST_SAMPLERS = ["euler", "euler_ancestral", "er_sde", "dpmpp_2m", "dpmpp_2m_sde", "res_multistep"]
 _GUEST_SCHEDULERS = ["simple", "normal", "karras", "sgm_uniform", "beta"]
 _GUEST_QUOTA: dict = {}
@@ -3964,11 +3967,13 @@ def _guest_parse_loras(raw) -> tuple[list, str]:
 def _guest_gen_settings() -> dict:
     unet = _guest_model()
     turbo = bool(unet and re.search(r"turbo", unet, re.I))
-    w, h = _GUEST_RATIOS["9:16"]
+    big = bool(unet and re.search(r"turbo[-_ ]?v?1\.2b", unet, re.I))
+    ratios, ratio0 = (_GUEST_RATIOS_12B, "2:3") if big else (_GUEST_RATIOS, "9:16")
+    w, h = ratios[ratio0]
     steps, cfg, sampler = (8, 1.0, "euler") if turbo else (28, 5.0, "er_sde")
     samplers, schedulers = _get_ksampler_choices()
     lim = {
-        "ratios": [{"r": k, "w": v[0], "h": v[1]} for k, v in _GUEST_RATIOS.items()],
+        "ratios": [{"r": k, "w": v[0], "h": v[1]} for k, v in ratios.items()],
         "steps": [4, 12] if turbo else [12, 40],
         "cfg": [1.0, 2.0] if turbo else [3.0, 7.0],
         "samplers": [x for x in _GUEST_SAMPLERS if x in samplers] or [sampler],
@@ -3977,18 +3982,18 @@ def _guest_gen_settings() -> dict:
         "max_loras": _GUEST_MAX_LORAS,
     }
     return {"model": unet, "turbo": turbo, "steps": steps, "cfg": cfg, "sampler": sampler, "scheduler": "simple",
-            "ratio": "9:16", "orient": "v", "width": w, "height": h, "limits": lim}
+            "ratio": ratio0, "orient": "v", "width": w, "height": h, "limits": lim}
 
 
 def _guest_apply_params(g: dict, body: dict) -> tuple[dict, str]:
     """외부인이 고른 값을 서버 한도 안에서만 받아들임. 어긋나면 (g, 오류문구)"""
     lim = g["limits"]
     out = dict(g)
-    ratio = str(body.get("ratio") or "9:16")
+    ratio = str(body.get("ratio") or g["ratio"])
     orient = str(body.get("orient") or "v")
     if ratio not in _GUEST_RATIOS or orient not in ("v", "h"):
         return g, "비율은 정해진 목록에서만 고를 수 있어요"
-    w, h = _GUEST_RATIOS[ratio]
+    w, h = next((x["w"], x["h"]) for x in lim["ratios"] if x["r"] == ratio)
     if orient == "h":
         w, h = h, w
     out["ratio"], out["orient"] = ratio, orient

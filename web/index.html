@@ -774,7 +774,7 @@ monochrome, greyscale, sepia, comic, western comics, (anime screenshot:0.65), cg
         <label class="field" style="margin:10px 0 0"><span>모델 (바꾸면 생성 파라미터가 기본값으로 돌아갑니다)</span>
           <select id="selUnetQuick" onchange="quickUnetChange(this.value)"></select></label>
         <div class="ratio-pick" style="margin-top:12px"></div>
-        <div style="display:flex;justify-content:flex-end;margin-top:8px"><button class="mini-btn" onclick="resetGenParams()">생성 파라미터 기본값으로</button></div>
+        <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:8px"><button class="mini-btn" onclick="rotateSize()">⟳ 회전 (가로↔세로)</button><button class="mini-btn" onclick="resetGenParams()">생성 파라미터 기본값으로</button></div>
       </details>
 
       <!-- LoRA 빠른 선택: 프롬프트 칸과 블록(프리셋) 목록 사이. 설정 탭의 LoRA 목록과 같은 상태를 씀 -->
@@ -3198,6 +3198,8 @@ function ratioSet(r) {
   const x = RATIOS.find(q => q[0] === r); if (!x) return;
   ratioOrient === "h" ? setSize(x[2], x[1]) : setSize(x[1], x[2]);
 }
+// 지금 크기의 가로·세로만 맞바꿈
+function rotateSize() { const c = ratioCur(); setSize(c.h, c.w); }
 function ratioOrientSet(o) {
   ratioOrient = o;
   const c = ratioCur();
