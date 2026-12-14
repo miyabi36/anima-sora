@@ -2129,6 +2129,8 @@ function isTurbo12b() { return /turbo[-_ ]?v?1\.2b/i.test(document.getElementByI
 function defaultUpscale() { return !!state.capabilities.rtx_upscale && !isTurbo12b(); }
 function modelDefaults() {
   if (isTurbo12b()) return { steps: 8, cfg: 1, sampler: "euler", scheduler: "simple", w: 1200, h: 1800 };
+  // WAI Anima 권장: Steps 20~30 · CFG 4~5 · Euler a · Normal
+  if (!isTurbo() && /wai/i.test(document.getElementById("selUnet")?.value || "")) return { steps: 25, cfg: 4.5, sampler: "euler_ancestral", scheduler: "normal", w: 768, h: 1344 };
   return isTurbo()
     ? { steps: 8, cfg: 1, sampler: "euler", scheduler: "simple", w: 768, h: 1344 }
     : { steps: 28, cfg: 5, sampler: "er_sde", scheduler: "simple", w: 768, h: 1344 };
