@@ -2067,7 +2067,11 @@ function updateTurboNote(removed) {
   const strip = document.getElementById("optTurboStrip")?.checked !== false;
   el.textContent = `Turbo 모드 · 8 steps · CFG 1 · euler · simple · shift 3(기본) 고정${strip ? ` · 품질 태그 자동 제외${removed ? ` (${removed}개)` : ""}` : ""}`;
 }
+// Turbo 1.2b는 1200×1800 · RTX 업스케일 끔이 기본
+function isTurbo12b() { return /turbo[-_ ]?v?1\.2b/i.test(document.getElementById("selUnet")?.value || ""); }
+function defaultUpscale() { return !!state.capabilities.rtx_upscale && !isTurbo12b(); }
 function modelDefaults() {
+  if (isTurbo12b()) return { steps: 8, cfg: 1, sampler: "euler", scheduler: "simple", w: 1200, h: 1800 };
   return isTurbo()
     ? { steps: 8, cfg: 1, sampler: "euler", scheduler: "simple", w: 768, h: 1344 }
     : { steps: 28, cfg: 5, sampler: "er_sde", scheduler: "simple", w: 768, h: 1344 };
@@ -2123,6 +2127,7 @@ function onUnetChange(silent) {
   get("inpWidth").value = d.w; get("inpHeight").value = d.h; get("inpSeed").value = -1;
   const pick = (id, v) => { const el = get(id); if ([...el.options].some(o => o.value === v)) el.value = v; };
   pick("selSampler", d.sampler); pick("selScheduler", d.scheduler);
+  get("optUpscale").checked = defaultUpscale();
   state.preTurbo = null; state.turboApplied = false; state.turboWarned = "";
   syncUnetQuick(); renderRatioPickers(); syncEmptyFrame();
   if (!silent) saveLastGen();
@@ -5086,7 +5091,7 @@ async function bootstrap() {
 
     document.getElementById("optDpRandom").checked = !!data.capabilities.dp_random;
     document.getElementById("optDpRandom").disabled = !data.capabilities.dp_random;
-    document.getElementById("optUpscale").checked = !!data.capabilities.rtx_upscale;
+    document.getElementById("optUpscale").checked = defaultUpscale();
     document.getElementById("optUpscale").disabled = !data.capabilities.rtx_upscale;
     document.getElementById("optWebp").checked = !!data.capabilities.save_webp;
     document.getElementById("optWebp").disabled = !data.capabilities.save_webp;
