@@ -82,6 +82,23 @@
   .ac i { font-style:normal; color:var(--muted); font-size:12px; }
   .ac .c1 { color:#e06c75; } .ac .c3 { color:#b57edc; } .ac .c4 { color:#3fb97c; } .ac .c5 { color:#d99b26; }
   .mini { background:var(--surface-2); color:var(--muted); padding:6px 10px; font-size:12px; border-radius:8px; }
+  .ar-open{align-self:flex-start;padding:8px 14px;border-radius:10px;border:1px solid var(--border,#3a3a44);background:var(--surface-2,#2a2a33);color:var(--text,#eee);font-size:14px}
+  .src{margin-top:18px;font-size:12px;line-height:1.7;color:var(--muted,#888);text-align:center;word-break:break-all}
+  .src a{color:inherit;text-decoration:underline}
+  .ar{position:fixed;inset:0;z-index:30;display:none;flex-direction:column;gap:8px;background:var(--bg,#111);color:var(--text,#eee);padding:calc(10px + env(safe-area-inset-top)) 10px calc(8px + env(safe-area-inset-bottom))}
+  .ar.on{display:flex}
+  .ar-bar{flex:none;display:flex;gap:6px;align-items:center;width:100%;max-width:1320px;margin:0 auto}
+  .ar-bar input{flex:1;min-width:0}
+  .ar-bar input,.ar-bar select,.ar-bar button,.ar-card button{width:auto;padding:8px 10px;border-radius:8px;border:1px solid var(--border,#3a3a44);background:var(--surface-2,#2a2a33);color:var(--text,#eee);font-size:14px}
+  .ar-bar input{width:auto}
+  .ar-note{flex:none;font-size:12px;color:var(--muted,#888);width:100%;max-width:1320px;margin:0 auto}
+  .ar-scroll{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain}
+  .ar-list{display:flex;flex-direction:column;gap:10px;width:100%;max-width:1320px;margin:0 auto 10px}
+  .ar-card{border:1px solid var(--border,#3a3a44);border-radius:8px;overflow:hidden}
+  .ar-card img{display:block;width:100%;aspect-ratio:640/438;max-height:80dvh;object-fit:contain;background:#000;cursor:pointer}
+  .ar-card div{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 8px}
+  .ar-card b{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:14px}
+  .ar-card button{flex:none}
 </style>
 </head>
 <body>
@@ -96,6 +113,7 @@
     <div id="mcRows"></div>
     <div class="mc-hint">이름과 <code>\( \)</code> 안에 들어갈 말을 적으면 프롬프트 끝에 <code>이름 \(말\)</code> 로 붙어요. 줄마다 캐릭터 한 명.</div>
   </div>
+  <button type="button" class="ar-open" id="arOpenBtn">작가 고르기</button>
   <div class="ex" id="exBox" style="display:none">
     <div class="ex-cats" id="exCats"></div>
     <div class="ex-blocks" id="exBlocks"></div>
@@ -131,6 +149,19 @@ monochrome, greyscale, sepia, comic, western comics, (anime screenshot:0.65), cg
   <div id="status"></div>
   <div class="results-head"><span>내가 만든 그림 (이 기기에만 저장)</span><button class="mini" id="clearAll">전체 지우기</button></div>
   <div class="grid" id="grid"></div>
+  <div class="src">출처<br><a href="https://arca.live/b/aiart/161430824" target="_blank" rel="noopener noreferrer">ANIMA-Preview-추천아티스트20000</a></div>
+</div>
+<div class="ar" id="ar">
+  <div class="ar-bar">
+    <input id="arSearch" type="search" placeholder="작가 검색" />
+    <select id="arSort" aria-label="정렬"><option value="cur">현재정렬</option><option value="abc">알파벳정렬</option><option value="rnd">랜덤정렬</option></select>
+    <button type="button" id="arClose">닫기</button>
+  </div>
+  <div class="ar-note">그림을 누르면 다른 예시, 「넣기」를 누르면 그 작가 한 명이 프롬프트에 들어가요 · <span id="arCount"></span></div>
+  <div class="ar-scroll" id="arScroll">
+    <div class="ar-list" id="arGrid"></div>
+    <div class="ar-bar" style="justify-content:center"><button type="button" id="arPrev">이전</button><span id="arPage"></span><button type="button" id="arNext">다음</button></div>
+  </div>
 </div>
 
 <div class="ac" id="ac"></div>
@@ -147,6 +178,79 @@ monochrome, greyscale, sepia, comic, western comics, (anime screenshot:0.65), cg
 // 결과 이미지는 서버에 남기지 않고 이 브라우저의 IndexedDB 에만 저장한다
 const DB_NAME = "anima_guest", STORE = "images", DRAFT = "anima_guest_draft_v1";
 const $ = id => document.getElementById(id);
+
+// ---------------- 작가 고르기: 목록과 그림은 서버를 거치지 않고 바로 읽는다 ----------------
+const AR_LIST = "https://miyabi36.github.io/artist-tag/anima/data.json";
+const AR_BASES = ["https://anima-artists.npet.workers.dev/img/", "https://miyabi36.github.io/artist-tag/anima/img/"];
+const AR_SIZE = 40, AR_LAST = "anima_guest_artist";
+const ar = { all: null, list: [], page: 0, base: 0, rnd: new Map() };
+function arImg(img, file) {
+  img.dataset.base = ar.base;
+  img.onerror = () => {
+    const next = Number(img.dataset.base) + 1;
+    if (next >= AR_BASES.length) { img.onerror = null; return; }
+    ar.base = next; img.dataset.base = next; img.src = AR_BASES[next] + file;
+  };
+  img.src = AR_BASES[ar.base] + file;
+}
+async function arOpen() {
+  $("ar").classList.add("on"); history.pushState({ ar: 1 }, "");
+  if (ar.all) return;
+  $("arCount").textContent = "불러오는 중";
+  try {
+    const r = await fetch(AR_LIST);
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    ar.all = (await r.json()).artists;
+    arFilter();
+  } catch (e) { $("arCount").textContent = "목록을 불러오지 못했어요"; }
+}
+function arHide() { $("ar").classList.remove("on"); }
+function arFilter() {
+  const q = $("arSearch").value.trim().toLowerCase().replace(/^@/, "").replace(/_/g, " ");
+  const m = $("arSort").value;
+  const list = (ar.all || []).filter(a => !q || a.n.toLowerCase().replace(/_/g, " ").includes(q));
+  if (m === "abc") list.sort((x, y) => x.n.localeCompare(y.n, "en", { sensitivity: "base" }));
+  else if (m === "rnd") list.sort((x, y) => ar.rnd.get(x) - ar.rnd.get(y));
+  ar.list = list; ar.page = 0; arRender();
+}
+function arRender() {
+  const pages = Math.max(1, Math.ceil(ar.list.length / AR_SIZE));
+  ar.page = Math.max(0, Math.min(ar.page, pages - 1));
+  $("arGrid").replaceChildren(...ar.list.slice(ar.page * AR_SIZE, (ar.page + 1) * AR_SIZE).map(a => {
+    const card = document.createElement("div"); card.className = "ar-card";
+    const img = document.createElement("img"); img.loading = "lazy"; img.alt = a.n;
+    let k = 0;
+    if (a.i.length) arImg(img, a.i[0]);
+    img.onclick = () => { if (a.i.length > 1) arImg(img, a.i[k = (k + 1) % a.i.length]); };
+    const cap = document.createElement("div");
+    const name = document.createElement("b"); name.textContent = a.n;
+    const btn = document.createElement("button"); btn.type = "button"; btn.textContent = "넣기"; btn.onclick = () => arPick(a.n);
+    cap.append(name, btn); card.append(img, cap);
+    return card;
+  }));
+  $("arScroll").scrollTop = 0;
+  $("arCount").textContent = ar.list.length.toLocaleString() + "명";
+  $("arPage").textContent = (ar.page + 1) + " / " + pages;
+  $("arPrev").disabled = ar.page === 0; $("arNext").disabled = ar.page === pages - 1;
+}
+// 작가는 한 명만: 전에 넣은 작가가 남아 있으면 그 자리를 바꾼다
+function arPick(n) {
+  const tag = "@" + n.replace(/_/g, " ").replace(/\s+/g, " ").trim().replace(/[()]/g, "\\$&");
+  const el = $("pos"); let old = "";
+  try { old = localStorage.getItem(AR_LAST) || ""; } catch (_) {}
+  if (old && el.value.includes(old)) el.value = el.value.replace(old, () => tag);
+  else { const v = el.value.trimEnd(); el.value = !v ? tag : v.endsWith(",") ? v + " " + tag : v + ", " + tag; }
+  try { localStorage.setItem(AR_LAST, tag); } catch (_) {}
+  saveDraft(); renderExBlocks(); history.back();
+  toast("프롬프트에 넣었어요: " + n);
+}
+$("arOpenBtn").onclick = arOpen;
+$("arClose").onclick = () => history.back();
+$("arSearch").oninput = arFilter;
+$("arSort").onchange = () => { if ($("arSort").value === "rnd") ar.rnd = new Map((ar.all || []).map(a => [a, Math.random()])); arFilter(); };
+$("arPrev").onclick = () => { ar.page--; arRender(); };
+$("arNext").onclick = () => { ar.page++; arRender(); };
+window.addEventListener("popstate", arHide);
 let db, viewing = null;
 const pendingJobs = new Map();   // 작업 id -> { text, step, steps, preview(url) }
 
