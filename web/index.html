@@ -1029,11 +1029,21 @@ monochrome, greyscale, sepia, comic, western comics, (anime screenshot:0.65), cg
           <button class="mini-btn accent" id="btnDriveGet" style="width:100%;padding:9px;display:none" onclick="downloadDriveLoras()">선택한 LoRA 받기</button>
           <div class="lora-dl-status" id="driveLoraStatus"></div>
         </div>
+        <div class="lora-dl" id="cvCard">
+          <div class="lora-dl-title">Civitai에서 찾아서 받기 (받으면 바로 적용 · 트리거 워드 자동 입력)</div>
+          <div class="lora-dl-status" id="cvKeyStatus">키 확인 중…</div>
+          <div style="display:flex;gap:6px"><input type="password" id="cvKeyInput" placeholder="Civitai API 키 (한 번만 붙여 넣기)" autocomplete="off" spellcheck="false" style="flex:1" /><button class="mini-btn accent" style="padding:9px" onclick="cvSaveKey()">저장</button></div>
+          <a href="https://civitai.com/user/account" target="_blank" rel="noopener" style="font-size:12px;color:var(--muted)">키 만드는 곳: Civitai 로그인 → 계정 설정 → API Keys → Add API key</a>
+          <div style="display:flex;gap:6px"><input type="text" id="cvQuery" placeholder="LoRA 이름·작가 (비우면 인기순)" autocomplete="off" style="flex:1" onkeydown="if(event.key==='Enter')cvSearch(true)" /><button class="mini-btn accent" style="padding:9px" onclick="cvSearch(true)">검색</button></div>
+          <label style="font-size:12px;color:var(--muted);display:flex;align-items:center;gap:6px"><input type="checkbox" id="cvAnima" checked /> Anima용만 보기</label>
+          <div id="cvResults"></div>
+          <button class="mini-btn" id="cvMore" style="display:none;width:100%;padding:9px" onclick="cvSearch(false)">더 보기</button>
+          <div class="lora-dl-status" id="cvStatus"></div>
+        </div>
         <div class="lora-dl">
           <div class="lora-dl-title">링크로 LoRA 받기 (구글 드라이브 · Civitai · HuggingFace · 직링크)</div>
           <input type="text" id="loraUrl" placeholder="https://civitai.com/models/… 또는 drive.google.com/… " autocomplete="off" spellcheck="false" />
-          <input type="password" id="loraCivitaiKey" placeholder="Civitai API 키 (공개 모델이면 비워 두기)" autocomplete="off" onchange="try{localStorage.setItem('anima_sora_civitai_key',this.value)}catch(_){}" />
-          <button class="mini-btn accent" id="btnLoraDl" style="width:100%;padding:9px" onclick="downloadLora()">받아서 바로 적용</button>
+          <button class="mini-btn accent" id="btnLoraDl" data-dl style="width:100%;padding:9px" onclick="downloadLora()">받아서 바로 적용</button>
           <div class="lora-dl-status" id="loraDlStatus"></div>
         </div>
       </div>
@@ -2250,13 +2260,36 @@ const LORA_PICK_ONE = {
   "anima_sn0va_mix_sharp.safetensors": ["@my8t", "@m4me", "@p0t7s", "@4rkj4ck", "@p4t1s1y", "@fr8t", "@k1m2b"],
 };
 function loraPickOne(name) { return LORA_PICK_ONE[String(name).split(/[\\/]/).pop().toLowerCase()] || null; }
+// 내가 정한 트리거 워드 (LoRA 파일 이름별, 이 브라우저에만 저장). 있으면 기본 트리거 대신 이것이 프롬프트에 같이 들어감. "-" 한 글자 = 아무것도 안 넣기
+const LORA_TRIG_LS = "anima_sora_lora_trig_v1";
+let loraTrig = {};
+try { loraTrig = JSON.parse(localStorage.getItem(LORA_TRIG_LS) || "{}") || {}; } catch (_) { loraTrig = {}; }
+function loraTrigKey(name) { return String(name || "").split(/[\\/]/).pop().toLowerCase(); }
+function saveLoraTrig() { try { localStorage.setItem(LORA_TRIG_LS, JSON.stringify(loraTrig)); } catch (_) {} }
+function loraTrigDefault(name) {
+  const orig = String(name || "").split(/[\\/]/).pop();
+  return LORA_TRIGGERS[orig.toLowerCase()] || (orig.startsWith("@") ? [orig.replace(/\.(safetensors|pt|ckpt)$/i, "")] : []);
+}
+function loraTrigList(name) {
+  const k = loraTrigKey(name);
+  if (!Object.prototype.hasOwnProperty.call(loraTrig, k)) return loraTrigDefault(name);
+  const v = String(loraTrig[k] || "").trim();
+  return v === "-" ? [] : splitTopLevelTags(v).map(x => x.trim()).filter(Boolean);
+}
+function loraTrigEdit(src) {
+  const k = src.dataset.lk, v = src.value;
+  if (v.trim()) loraTrig[k] = v; else delete loraTrig[k];
+  saveLoraTrig();
+  document.querySelectorAll("input[data-lk]").forEach(el => { if (el !== src && el.dataset.lk === k) el.value = v; });
+  try { assemblePrompt(); } catch (_) {}
+}
 function addLoraTriggers(positive) {
   const want = [], hints = [];
   for (const slot of state.loras || []) {
     if (!slot || !slot.name || !(Number(slot.strength) !== 0)) continue;
     const orig = String(slot.name).split(/[\\/]/).pop();
     const base = orig.toLowerCase();
-    const trig = LORA_TRIGGERS[base] || (orig.startsWith("@") ? [orig.replace(/\.(safetensors|pt|ckpt)$/i, "")] : []);   // @로 시작하는 파일명 = 트리거 워드
+    const trig = loraTrigList(slot.name);   // 내가 적은 트리거 > 기본 트리거 > @로 시작하는 파일명
     for (const t of trig) if (!want.includes(t)) want.push(t);
     const one = loraPickOne(slot.name);
     if (one) hints.push(`<b>${escapeHtml(orig.replace(/\.(safetensors|pt|ckpt)$/i, ""))} 트리거</b>${escapeHtml(one.join(", "))} <span style="opacity:.75">· 다 쓸 필요 없이 하나만 써도 돼요 (프롬프트에 직접 넣어 주세요)</span>`);
@@ -3036,34 +3069,110 @@ async function refreshLoraList() {
 async function downloadLora() {
   const url = document.getElementById("loraUrl").value.trim();
   if (!/^https?:\/\//.test(url)) { toast("LoRA 링크를 넣어 주세요"); return; }
-  const btn = document.getElementById("btnLoraDl"), st = document.getElementById("loraDlStatus");
-  btn.disabled = true; st.textContent = "받는 중";
+  await runLoraDownload(url, document.getElementById("loraDlStatus"), null);
+  document.getElementById("loraUrl").value = "";
+}
+// 받아서 켜고, 모델 페이지에 적힌 트리거 워드가 있으면 (내가 따로 적어 둔 게 없을 때) 그걸 트리거로 넣는다
+async function runLoraDownload(url, st, words) {
+  const btns = document.querySelectorAll("[data-dl]");
+  btns.forEach(b => { b.disabled = true; }); st.textContent = "받는 중";
+  const off = () => btns.forEach(b => { b.disabled = false; });
   try {
-    await postJson("/mobile_api/lora/download", { url, civitai_key: document.getElementById("loraCivitaiKey").value.trim() });
-  } catch (e) { btn.disabled = false; st.textContent = e.message; return; }
+    await postJson("/mobile_api/lora/download", { url });
+  } catch (e) { off(); st.textContent = e.message; return; }
   for (;;) {
     await new Promise(r => setTimeout(r, 1500));
     let j;
     try { j = await (await fetch(apiUrl("/mobile_api/lora/status"))).json(); } catch (_) { continue; }
     if (j.state === "running") { st.textContent = "받는 중 · " + ((j.log || []).slice(-1)[0] || ""); continue; }
-    btn.disabled = false;
+    off();
     if (j.state === "done") {
       await refreshLoraList();
-      const added = [];
+      const added = [], w = (j.trained && j.trained.length ? j.trained : words) || [];
       for (const f of j.new || []) {
         const name = state.models.loras.find(l => l.replace(/\\/g, "/") === f) || f;
         if (!state.loras.some(x => x.name === name)) { state.loras.push({ name, strength: 1 }); added.push(name); }
         if (!state.models.loras.includes(name)) state.models.loras.push(name);
+        const k = loraTrigKey(name);
+        if (w.length && !Object.prototype.hasOwnProperty.call(loraTrig, k)) loraTrig[k] = w.join(", ");
       }
+      saveLoraTrig();
       renderLoras();
-      st.textContent = `받기 완료 · ${(j.new || []).join(", ")} (강도 0.8로 켜 둠)`;
-      document.getElementById("loraUrl").value = "";
+      st.textContent = `받기 완료 · ${(j.new || []).join(", ")}` + (w.length ? ` · 트리거 "${w.join(", ")}" 자동 입력` : " · 트리거는 아래 LoRA 칸에서 직접 적을 수 있어요");
       toast(added.length ? `LoRA ${added.length}개를 받아서 켰습니다` : "LoRA를 받았습니다");
     } else {
       st.textContent = j.error || "받기 실패";
     }
     return;
   }
+}
+
+// ---- Civitai: 키 저장 · 검색 · 받기 ----
+let cvNext = null, cvBusy = false;
+const cvItems = {};
+async function cvStatusLoad() {
+  const el = document.getElementById("cvKeyStatus"); if (!el) return;
+  try {
+    let j = await (await fetch(apiUrl("/mobile_api/civitai/status"))).json();
+    const old = (() => { try { return localStorage.getItem("anima_sora_civitai_key") || ""; } catch (_) { return ""; } })();
+    if (!j.has_key && old) {   // 예전에 이 브라우저에 적어 둔 키를 서버로 옮김
+      try { j = await postJson("/mobile_api/civitai/key", { key: old }); localStorage.removeItem("anima_sora_civitai_key"); } catch (_) {}
+    }
+    el.textContent = !j.has_key ? "Civitai 키 없음 — 아래에 키를 넣으면 로그인한 것처럼 받을 수 있어요"
+      : j.valid === false ? "저장된 키를 Civitai가 받아 주지 않아요. 새 키를 넣어 주세요"
+      : j.valid === null ? "키 저장됨 (지금은 확인 못 함)" : "Civitai 로그인됨 (키 저장됨)";
+  } catch (_) { el.textContent = "Civitai 상태를 불러오지 못했어요"; }
+}
+async function cvSaveKey() {
+  const inp = document.getElementById("cvKeyInput"), v = inp.value.trim();
+  try {
+    await postJson("/mobile_api/civitai/key", { key: v });
+    inp.value = ""; toast(v ? "Civitai 키를 저장했어요" : "저장된 키를 지웠어요");
+  } catch (e) { toast(e.message); }
+  cvStatusLoad();
+}
+async function cvSearch(fresh) {
+  if (cvBusy) return; cvBusy = true;
+  const box = document.getElementById("cvResults"), more = document.getElementById("cvMore"), st = document.getElementById("cvStatus");
+  if (fresh) { box.innerHTML = ""; cvNext = null; }
+  st.textContent = "찾는 중";
+  try {
+    const q = document.getElementById("cvQuery").value.trim(), an = document.getElementById("cvAnima").checked ? "1" : "0";
+    const r = await fetch(apiUrl(`/mobile_api/civitai/search?q=${encodeURIComponent(q)}&anima=${an}` + (cvNext ? `&cursor=${encodeURIComponent(cvNext)}` : "")));
+    const j = await r.json();
+    if (!r.ok || j.error) throw new Error(j.error || "검색 실패");
+    for (const it of j.items || []) { cvItems[it.id] = it; box.insertAdjacentHTML("beforeend", cvCard(it)); }
+    cvNext = j.next || null;
+    st.textContent = box.children.length ? "" : "검색 결과가 없어요";
+  } catch (e) { st.textContent = e.message; }
+  more.style.display = cvNext ? "" : "none";
+  cvBusy = false;
+}
+function cvCard(it) {
+  const v0 = it.vers[0] || {};
+  const sel = it.vers.length > 1 ? `<select id="cvVer${it.id}" onchange="cvVerShow(${it.id})" style="width:100%;margin-top:4px">${it.vers.map(v => `<option value="${v.id}">${escapeHtml(v.name)} · ${escapeHtml(v.base)}</option>`).join("")}</select>` : "";
+  return `<div class="lora-item" style="display:flex;gap:10px;margin-top:8px">
+    ${it.thumb ? `<img src="${escapeHtml(it.thumb)}" loading="lazy" referrerpolicy="no-referrer" style="width:64px;height:84px;object-fit:cover;border-radius:8px;flex:none" />` : ""}
+    <div style="flex:1;min-width:0;font-size:12px;line-height:1.45">
+      <div style="font-size:13px;font-weight:600;word-break:break-word">${escapeHtml(it.name)}</div>
+      <div style="color:var(--muted)">${escapeHtml(it.by)} · 받은 수 ${Number(it.dl).toLocaleString()} · <span id="cvInfo${it.id}">${escapeHtml(v0.base || "")}${v0.mb ? " · " + v0.mb + "MB" : ""}</span></div>
+      ${sel}
+      <div style="color:var(--muted);word-break:break-word" id="cvWords${it.id}">${v0.words && v0.words.length ? "트리거: " + escapeHtml(v0.words.join(", ")) : "트리거 정보 없음 (받은 뒤 직접 적어요)"}</div>
+      <button class="mini-btn accent" data-dl style="margin-top:6px;padding:7px 12px" onclick="cvDownload(${it.id})">받아서 적용</button>
+    </div></div>`;
+}
+function cvCurVer(id) {
+  const it = cvItems[id], sel = document.getElementById("cvVer" + id);
+  return it.vers.find(v => !sel || String(v.id) === sel.value) || it.vers[0];
+}
+function cvVerShow(id) {
+  const v = cvCurVer(id);
+  document.getElementById("cvWords" + id).textContent = v.words && v.words.length ? "트리거: " + v.words.join(", ") : "트리거 정보 없음 (받은 뒤 직접 적어요)";
+  document.getElementById("cvInfo" + id).textContent = (v.base || "") + (v.mb ? " · " + v.mb + "MB" : "");
+}
+async function cvDownload(id) {
+  const v = cvCurVer(id);
+  await runLoraDownload(`https://civitai.com/models/${id}?modelVersionId=${v.id}`, document.getElementById("cvStatus"), v.words);
 }
 
 // ---- 드라이브 폴더의 LoRA 목록 → 골라서 받기 (@로 시작하는 파일명은 트리거 워드) ----
@@ -3158,9 +3267,11 @@ function renderLoras() {
     const opts = state.models.loras.map(l => `<option value="${escapeHtml(l)}" ${l === slot.name ? "selected" : ""}>${escapeHtml(l)}</option>`).join("");
     div.innerHTML = `<div class="lora-top"><select data-k="name" style="flex:1">${opts}</select><button class="mini-btn danger" data-k="del">삭제</button></div>
       <div style="display:flex;align-items:center;gap:8px;font-size:12px;color:var(--muted)"><span>강도: <strong data-k="val">${slot.strength.toFixed(2)}</strong></span>
-      <input type="range" min="-1" max="2" step="0.05" value="${slot.strength}" data-k="str" style="flex:1" /></div>`;
+      <input type="range" min="-1" max="2" step="0.05" value="${slot.strength}" data-k="str" style="flex:1" /></div>
+      <input type="text" data-k="trig" data-lk="${escapeHtml(loraTrigKey(slot.name))}" autocomplete="off" spellcheck="false" style="width:100%;margin-top:6px" value="${escapeHtml(Object.prototype.hasOwnProperty.call(loraTrig, loraTrigKey(slot.name)) ? loraTrig[loraTrigKey(slot.name)] : "")}" placeholder="${escapeHtml(loraTrigDefault(slot.name).length ? "트리거 (기본: " + loraTrigDefault(slot.name).join(", ") + ")" : "트리거 워드 — 이 LoRA를 켜면 프롬프트에 같이 넣어요 (쉼표로 여러 개)")}" />`;
     div.querySelector('[data-k="name"]').onchange = e => { slot.name = e.target.value; renderLoras(); };
     div.querySelector('[data-k="str"]').oninput = e => { slot.strength = Number(e.target.value); syncLoraStrength(idx, e.target); assemblePrompt(); };
+    div.querySelector('[data-k="trig"]').oninput = e => loraTrigEdit(e.target);
     div.querySelector('[data-k="del"]').onclick = () => { state.loras.splice(idx, 1); renderLoras(); assemblePrompt(); };
     box.appendChild(div);
   });
@@ -5331,7 +5442,7 @@ async function bootstrap() {
     document.getElementById("optWebp").checked = !!data.capabilities.save_webp;
     document.getElementById("optWebp").disabled = !data.capabilities.save_webp;
 
-    try { const k = localStorage.getItem("anima_sora_civitai_key"); if (k) document.getElementById("loraCivitaiKey").value = k; } catch (_) {}
+    cvStatusLoad();
     applyBatchMax();
     restoreLoras(); renderWizardSteps(); renderBlocks(); renderLoras(); assemblePrompt(); restoreDraftPrompts(); migrateInlineOnce(); autoGrowPrompt(); loadFnameSettings(); setupLocalLlm(); loadGeminiSettings(); ["optRefLikeness"].forEach(id => { const e = document.getElementById(id); if (e) e.checked = false; }); updateRefButton(); assemblePrompt(); connectWebSocket(); syncEmptyFrame(); fillFreeBlockCats(); gauthRefresh(); raInit(); loadOptToggle();
   } catch (e) {

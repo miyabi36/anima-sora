@@ -13,6 +13,9 @@ from pathlib import Path
 def download_url(url: str, dest_dir: Path, headers: dict | None = None):
     req = urllib.request.Request(url, headers=headers or {"User-Agent": "Mozilla/5.0"})
     with urllib.request.urlopen(req) as resp:
+        if "text/html" in resp.headers.get("Content-Type", "").lower():
+            # 로그인 페이지 같은 웹 페이지를 LoRA 파일로 저장하지 않는다
+            raise ValueError("파일 대신 웹 페이지가 왔어요 (Civitai 로그인/API 키가 필요하거나 키가 틀려요)")
         cd = resp.headers.get("Content-Disposition", "")
         m = re.search(r'filename\*?=(?:UTF-8\'\')?"?([^";\r\n]+)"?', cd)
         if m:

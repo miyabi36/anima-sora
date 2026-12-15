@@ -1300,7 +1300,7 @@ async def upload_wildcards(request: web.Request) -> web.Response:
 
 
 # ----------------------------------------------- LoRA 링크로 받기 ----
-_LORA_JOB: dict = {"state": "idle", "log": [], "new": [], "error": "", "total": 0, "idx": 0, "cur": "", "failed": []}
+_LORA_JOB: dict = {"state": "idle", "log": [], "new": [], "error": "", "total": 0, "idx": 0, "cur": "", "failed": [], "trained": []}
 _LORA_EXTS = (".safetensors", ".pt", ".ckpt")
 
 
@@ -1322,8 +1322,11 @@ async def _run_lora_job(url: str, key: str) -> None:
     d = _lora_dir()
     d.mkdir(parents=True, exist_ok=True)
     before = _lora_files(d)
-    _LORA_JOB.update(state="running", log=[], new=[], error="")
+    _LORA_JOB.update(state="running", log=[], new=[], error="", trained=[])
     try:
+        if "civitai" in url:
+            _LORA_JOB["trained"] = await _civitai_trained(url)   # 모델 페이지에 적힌 트리거 워드 (있으면)
+            key = key or _civitai_key()
         if "drive.google.com" in url:
             chk = await asyncio.create_subprocess_exec(sys.executable, "-c", "import gdown",
                                                        stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
@@ -1364,7 +1367,10 @@ async def lora_download(request: web.Request) -> web.Response:
         return web.json_response({"error": "http(s) 링크를 넣어 주세요."}, status=400)
     if _LORA_JOB.get("state") == "running":
         return web.json_response({"error": "다른 LoRA를 받는 중입니다."}, status=409)
-    asyncio.create_task(_run_lora_job(url, str(body.get("civitai_key") or "").strip()))
+    key = str(body.get("civitai_key") or "").strip()
+    if "civitai" in url and not (key or _civitai_key()):
+        return web.json_response({"error": "Civitai는 로그인해야 받을 수 있어요. 위의 'Civitai에서 찾아서 받기' 칸에 API 키를 먼저 저장해 주세요"}, status=400)
+    asyncio.create_task(_run_lora_job(url, key))
     return web.json_response({"status": "started"})
 
 
@@ -1377,6 +1383,127 @@ async def lora_status(request: web.Request) -> web.Response:
     except Exception:
         pass
     return web.json_response({**_LORA_JOB, "part_mb": mb, "all": sorted(_lora_files(_lora_dir()))})
+
+
+# ----------------------------------------------- Civitai 연동 (키 · 검색 · 받기) ----
+# Civitai 는 다른 앱에 로그인 창을 빌려 주지 않아서 API 키로 로그인한다. 키는 서버 파일에만 두고 화면으로는 돌려주지 않는다.
+CIVITAI_KEY_PATH = EXT_DIR / ".civitai_key"
+_CIVITAI_SORTS = {"Most Downloaded", "Highest Rated", "Newest"}
+
+
+def _civitai_key() -> str:
+    try:
+        k = CIVITAI_KEY_PATH.read_text(encoding="utf-8").strip()
+    except Exception:
+        k = ""
+    return k or os.environ.get("CIVITAI_API_KEY", "").strip()
+
+
+async def _civitai_get(path: str, params: dict | None = None, key: str | None = None):
+    import aiohttp
+    headers = {"User-Agent": "Mozilla/5.0"}
+    k = _civitai_key() if key is None else key
+    if k:
+        headers["Authorization"] = f"Bearer {k}"
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=25)) as sess:
+        async with sess.get("https://civitai.com/api/v1/" + path, params=params, headers=headers) as r:
+            if r.status != 200:
+                raise RuntimeError(f"HTTP {r.status}")
+            return await r.json(content_type=None)
+
+
+def _civitai_words(v: dict) -> list:
+    return [str(w).strip()[:120] for w in (v.get("trainedWords") or []) if str(w).strip()][:20]
+
+
+async def _civitai_trained(url: str) -> list:
+    try:
+        mv = re.search(r"modelVersionId=(\d+)", url) or re.search(r"/api/download/models/(\d+)", url)
+        mm = re.search(r"/models/(\d+)", url)
+        if mv:
+            return _civitai_words(await _civitai_get(f"model-versions/{mv.group(1)}"))
+        if mm:
+            d = await _civitai_get(f"models/{mm.group(1)}")
+            return _civitai_words((d.get("modelVersions") or [{}])[0])
+    except Exception:
+        pass
+    return []
+
+
+async def _civitai_key_ok(k: str):
+    """True 맞음 · False 틀림 · None 확인 못 함 (로그인해야만 열리는 목록으로 시험)"""
+    try:
+        await _civitai_get("models", {"limit": 1, "favorites": "true"}, key=k)
+        return True
+    except RuntimeError as exc:
+        return False if "401" in str(exc) else None
+    except Exception:
+        return None
+
+
+@routes.get("/mobile_api/civitai/status")
+async def civitai_status(request: web.Request) -> web.Response:
+    k = _civitai_key()
+    return web.json_response({"has_key": bool(k), "valid": (await _civitai_key_ok(k)) if k else None})
+
+
+@routes.post("/mobile_api/civitai/key")
+async def civitai_set_key(request: web.Request) -> web.Response:
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    k = str(body.get("key") or "").strip()
+    if not k:
+        CIVITAI_KEY_PATH.unlink(missing_ok=True)
+        return web.json_response({"has_key": bool(_civitai_key()), "valid": None})
+    if not re.fullmatch(r"[A-Za-z0-9_\-]{16,128}", k):
+        return web.json_response({"error": "키 모양이 아니에요. Civitai 계정 설정의 API Keys에서 만든 키를 그대로 붙여 넣어 주세요"}, status=400)
+    ok = await _civitai_key_ok(k)
+    if ok is False:
+        return web.json_response({"error": "Civitai가 이 키를 받아 주지 않아요. 키를 다시 확인해 주세요"}, status=400)
+    if ok is None:
+        return web.json_response({"error": "Civitai에 연결하지 못해 키를 확인하지 못했어요. 잠시 뒤에 다시 해 주세요"}, status=502)
+    CIVITAI_KEY_PATH.write_text(k, encoding="utf-8")
+    try:
+        os.chmod(CIVITAI_KEY_PATH, 0o600)
+    except Exception:
+        pass
+    return web.json_response({"has_key": True, "valid": True})
+
+
+@routes.get("/mobile_api/civitai/search")
+async def civitai_search(request: web.Request) -> web.Response:
+    q = request.query.get("q", "").strip()[:80]
+    sort = request.query.get("sort", "")
+    params = {"types": "LORA", "limit": 12, "nsfw": "false", "sort": sort if sort in _CIVITAI_SORTS else "Most Downloaded"}
+    if q:
+        params["query"] = q
+    if request.query.get("anima", "1") != "0":
+        params["baseModels"] = "Anima"
+    cur = request.query.get("cursor", "").strip()[:200]
+    if cur:
+        params["cursor"] = cur
+    try:
+        d = await _civitai_get("models", params)
+    except Exception as exc:
+        return web.json_response({"error": f"Civitai에 연결하지 못했어요 ({exc})"}, status=502)
+    items = []
+    for m in d.get("items") or []:
+        vers, thumb = [], ""
+        for v in (m.get("modelVersions") or [])[:4]:
+            fl = next((f for f in (v.get("files") or []) if f.get("type") == "Model"), None) or {}
+            vers.append({"id": v.get("id"), "name": str(v.get("name") or "")[:60], "base": str(v.get("baseModel") or "")[:30],
+                         "words": _civitai_words(v), "mb": round((fl.get("sizeKB") or 0) / 1024)})
+            if not thumb:
+                for im in v.get("images") or []:
+                    if im.get("type", "image") == "image" and im.get("nsfwLevel") == 1 and str(im.get("url") or "").startswith("https://image.civitai.com/"):
+                        thumb = im["url"]
+                        break
+        if vers:
+            items.append({"id": m.get("id"), "name": str(m.get("name") or "")[:80], "by": str((m.get("creator") or {}).get("username") or "")[:40],
+                          "dl": (m.get("stats") or {}).get("downloadCount") or 0, "thumb": thumb, "vers": vers})
+    return web.json_response({"items": items, "next": (d.get("metadata") or {}).get("nextCursor")})
 
 # ----------------------------- 구글 드라이브 폴더에서 LoRA 골라 받기 ----
 LORA_DRIVE_FOLDER = "1x6Mdkbub5Wt1poJkTNaJxFQl6a5a8JrD"
