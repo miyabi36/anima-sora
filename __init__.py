@@ -3050,10 +3050,17 @@ def _away_restore() -> None:
         print("[AnimaMobileUI] 드라이브에서 블록·와일드카드를 내려받았습니다")
 
 
+def _is_guest_request(request: web.Request, path: str) -> bool:
+    # 손님은 앞단 Worker 가 /mobile_api/guest/* 로만 보낸다(admin 은 주인 설정 화면). 손님 생성의 내부 /prompt 는 헤더로 표시
+    if request.headers.get("X-Anima-Guest") == "1":
+        return True
+    return path.startswith("/mobile_api/guest/") and path != "/mobile_api/guest/admin"
+
+
 @web.middleware
 async def _away_middleware(request: web.Request, handler):
     path = request.path[4:] if request.path.startswith("/api/") else request.path
-    if path.startswith("/mobile_api/") or path == "/prompt":
+    if (path.startswith("/mobile_api/") or path == "/prompt") and not _is_guest_request(request, path):
         _AWAY["seen"] = time.time()
         if AWAY_FLAG.exists():
             try:
@@ -3069,7 +3076,8 @@ def _away_watch() -> None:
         try:
             srv = PromptServer.instance
             running, pending = srv.prompt_queue.get_current_queue()
-            if srv.sockets or running or pending:
+            mine = [q for q in [*running, *pending] if (q[3] or {}).get("client_id") != _GUEST_CLIENT]
+            if srv.sockets or mine:
                 _AWAY["seen"] = time.time()
             elif time.time() - _AWAY["seen"] >= AWAY_SECONDS:
                 _away_clear()
@@ -3078,10 +3086,6 @@ def _away_watch() -> None:
             print(f"[AnimaMobileUI] 서버에서 지우기를 미룸: {exc}")
 
 
-try:
-    _away_restore()   # 서버가 켜질 때는 먼저 받아 둔다 (와일드카드는 시작할 때 읽힘)
-except Exception as _exc:
-    print(f"[AnimaMobileUI] 시작할 때 드라이브에서 못 받음: {_exc}")
 PromptServer.instance.app.middlewares.append(_away_middleware)
 threading.Thread(target=_away_watch, daemon=True).start()
 
@@ -4133,7 +4137,8 @@ async def guest_blocks(request: web.Request) -> web.Response:
     if not _guest_authorized(request):
         return _guest_denied()
     try:
-        cats = (_load_presets() or {}).get("categories") or []
+        # 주인이 만들거나 고친 블록은 내보내지 않는다: 설치에 든 기본 블록만
+        cats = json.loads(DEFAULT_PRESETS_PATH.read_text(encoding="utf-8")).get("categories") or []
     except Exception:
         cats = []
     by_id = {c.get("id"): c for c in cats if isinstance(c, dict)}
@@ -4231,7 +4236,7 @@ async def guest_generate(request: web.Request) -> web.Response:
     port = getattr(PromptServer.instance, "port", None) or 8188
     try:
         async with aiohttp.ClientSession() as sess:
-            async with sess.post(f"http://127.0.0.1:{port}/prompt", json={"prompt": wf, "client_id": _GUEST_CLIENT}) as r:
+            async with sess.post(f"http://127.0.0.1:{port}/prompt", json={"prompt": wf, "client_id": _GUEST_CLIENT}, headers={"X-Anima-Guest": "1"}) as r:
                 data = await r.json(content_type=None)
     except Exception as exc:
         return web.json_response({"error": f"등록 실패: {type(exc).__name__}"}, status=500)
