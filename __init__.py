@@ -3177,6 +3177,53 @@ def _away_restore() -> None:
         print("[AnimaMobileUI] 드라이브에서 블록·와일드카드를 내려받았습니다")
 
 
+def _restore_if_missing() -> None:
+    """서버에 내 블록 파일이 아예 없는데 드라이브에는 있으면(새 PC·새로 설치) 처음 접속 때 내려받는다. 한 번만 확인."""
+    with _AWAY_LOCK:
+        if _AWAY.get("boot_checked") or AWAY_FLAG.exists() or USER_PRESETS_PATH.exists() or not _sets_remote():
+            return
+        _AWAY["boot_checked"] = True
+        try:
+            has = _away_rclone("lsf", "DRIVE:", "--files-only", "--include", "/user_presets.json").strip()
+        except Exception as exc:
+            print(f"[AnimaMobileUI] 드라이브 블록 확인 실패: {exc}")
+            return
+        if not has:
+            return
+        AWAY_FLAG.write_text("restore-missing", encoding="utf-8")
+    try:
+        _away_restore()
+    except Exception as exc:
+        AWAY_FLAG.unlink(missing_ok=True)
+        print(f"[AnimaMobileUI] 드라이브에서 블록 내려받기 실패: {exc}")
+
+
+@routes.post("/mobile_api/presets/drive_pull")
+async def presets_drive_pull(request: web.Request) -> web.Response:
+    """버튼: 드라이브의 블록을 읽어 돌려주고(화면이 내 것과 합침), 드라이브에만 있는 와일드카드 파일을 받아 둔다."""
+    if not _sets_remote():
+        return web.json_response({"error": "드라이브 연동이 꺼져 있어요 (기록 삭제 모드 + 구글 로그인이 필요해요)"}, status=400)
+
+    def _pull() -> dict:
+        raw = _away_rclone("cat", "DRIVE:user_presets.json")
+        data = _unpack_presets(json.loads(raw.decode("utf-8")))
+        added = 0
+        wc = _get_dp_wildcards_dir()
+        if _away_rclone("lsf", "DRIVE:", "--dirs-only", "--include", "/wildcards/**").strip():
+            before = {p.relative_to(wc).as_posix() for p in wc.rglob("*") if p.is_file()} if wc.exists() else set()
+            _away_rclone("copy", "--ignore-existing", "DRIVE:wildcards", str(wc))
+            after = {p.relative_to(wc).as_posix() for p in wc.rglob("*") if p.is_file()}
+            added = len(after - before)
+        return {"presets": data, "wildcards_added": added}
+
+    try:
+        return web.json_response(await asyncio.wait_for(asyncio.to_thread(_pull), 120))
+    except asyncio.TimeoutError:
+        return web.json_response({"error": "드라이브 응답이 없어요. 잠시 뒤 다시 눌러 주세요."}, status=504)
+    except Exception as exc:
+        return web.json_response({"error": ("드라이브에서 못 가져왔어요: " + str(exc))[:240]}, status=502)
+
+
 def _is_guest_request(request: web.Request, path: str) -> bool:
     # 손님은 앞단 Worker 가 /mobile_api/guest/* 로만 보낸다(admin 은 주인 설정 화면). 손님 생성의 내부 /prompt 는 헤더로 표시
     if request.headers.get("X-Anima-Guest") == "1":
@@ -3189,6 +3236,8 @@ async def _away_middleware(request: web.Request, handler):
     path = request.path[4:] if request.path.startswith("/api/") else request.path
     if (path.startswith("/mobile_api/") or path == "/prompt") and not _is_guest_request(request, path):
         _AWAY["seen"] = time.time()
+        if not AWAY_FLAG.exists() and not _AWAY.get("boot_checked") and not USER_PRESETS_PATH.exists():
+            await asyncio.to_thread(_restore_if_missing)
         if AWAY_FLAG.exists():
             try:
                 await asyncio.to_thread(_away_restore)

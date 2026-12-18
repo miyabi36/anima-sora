@@ -1343,6 +1343,8 @@ monochrome, greyscale, sepia, comic, western comics, (anime screenshot:0.65), cg
           <button class="mini-btn" style="padding:9px" onclick="document.getElementById('importFile').click()">JSON 불러오기</button>
           <input type="file" id="importFile" accept=".json" style="display:none" onchange="importPresetsJson(event)" />
         </div>
+        <button class="mini-btn accent" id="btnDrivePull" style="width:100%;padding:9px;margin-top:8px" onclick="pullDrivePresets()">드라이브에서 블록 불러오기</button>
+        <div id="drivePullStatus" style="font-size:12px;color:var(--muted);margin-top:6px;line-height:1.45">드라이브에 저장된 내 블록·와일드카드 중 여기에 없는 것만 합쳐요 (지금 있는 것은 그대로 둬요). 지워 둔 블록이 드라이브에 남아 있으면 다시 생길 수 있어요.</div>
       </div>
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:6px">
         <div class="seg-bar" style="margin:0;flex:1" id="galSourceSeg">
@@ -2866,6 +2868,23 @@ function mergeServerPresets(server) {
   added += mergeKeepOrder(sets, server.saved_sets || [], new Set(sets.map(x => x.id)));
   state.presets.rev = server.rev;
   return added;
+}
+// 버튼: 드라이브에 있는 내 블록·조합 중 여기 없는 것을 합친다 (있는 것은 건드리지 않음)
+async function pullDrivePresets() {
+  const btn = document.getElementById("btnDrivePull"), st = document.getElementById("drivePullStatus");
+  btn.disabled = true; st.textContent = "드라이브에서 가져오는 중";
+  try {
+    const j = await postJson("/mobile_api/presets/drive_pull", {});
+    const rev = state.presets.rev;
+    const n = mergeServerPresets(j.presets || {});
+    state.presets.rev = rev;
+    if (n) { renderWizardSteps(); renderBlocks(); await doPersistPresets(); }
+    const w = j.wildcards_added || 0;
+    st.textContent = (n ? `블록·조합 ${n}개를 가져왔어요` : "새로 가져올 블록이 없어요 (이미 다 있어요)")
+      + (w ? ` · 와일드카드 파일 ${w}개를 받았어요 (적용하려면 서버를 재시작하세요)` : "");
+    toast(n ? `블록·조합 ${n}개를 가져왔습니다` : "새로 가져올 블록이 없습니다");
+  } catch (e) { st.textContent = e.message; }
+  btn.disabled = false;
 }
 async function doPersistPresets(retry = true) {
   try {
