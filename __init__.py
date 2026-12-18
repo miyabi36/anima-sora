@@ -621,6 +621,31 @@ def _rclone_base_cmd() -> list[str] | None:
 
 
 _PRESET_SYNC = {"ok": None, "at": 0.0, "err": ""}
+_DRIVE_GUARD = {"checked": False}
+
+
+def _guard_drive_presets(cmd: list, target: str, local: dict) -> None:
+    """이 서버가 켜진 뒤 처음 드라이브에 올릴 때 한 번: 드라이브 쪽이 더 크거나(rev) 블록이 더 많으면
+    덮어쓰기 전에 user_presets.before-<시각>.json 으로 보관한다 (새 PC가 빈 블록으로 덮어쓰는 사고 방지)."""
+    if _DRIVE_GUARD["checked"]:
+        return
+    try:
+        r = subprocess.run(cmd + ["cat", f"{target}/user_presets.json"], capture_output=True, timeout=60)
+        if r.returncode != 0 or not r.stdout:
+            _DRIVE_GUARD["checked"] = True   # 드라이브에 아직 없음
+            return
+        drive = _unpack_presets(json.loads(r.stdout.decode("utf-8")))
+        count = lambda d: sum(len(c.get("blocks") or []) for c in d.get("categories") or [])
+        if int(drive.get("rev") or 0) > int(local.get("rev") or 0) or count(drive) > count(local):
+            name = time.strftime("user_presets.before-%Y%m%d-%H%M%S.json")
+            b = subprocess.run(cmd + ["copyto", f"{target}/user_presets.json", f"{target}/{name}"], capture_output=True, timeout=120)
+            if b.returncode != 0:
+                raise RuntimeError("드라이브 블록 보관 실패")
+            print(f"[AnimaMobileUI] 드라이브 블록이 더 많아 덮어쓰기 전에 {name} 으로 보관했습니다")
+        _DRIVE_GUARD["checked"] = True
+    except Exception as exc:
+        print(f"[AnimaMobileUI] 드라이브 블록 확인 실패: {exc}")
+        raise
 
 
 def _sync_presets_to_gdrive(wait: bool = False) -> None:
@@ -633,6 +658,7 @@ def _sync_presets_to_gdrive(wait: bool = False) -> None:
     def _run() -> None:
         try:
             data = json.loads(USER_PRESETS_PATH.read_text(encoding="utf-8"))
+            _guard_drive_presets(cmd, target, data)
             r = subprocess.run(
                 cmd + ["rcat", f"{target}/user_presets.json"], input=_packed_bytes(_unpack_presets(data)),
                 stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=60,
@@ -3137,7 +3163,9 @@ def _away_clear() -> bool:
         if AWAY_FLAG.exists() or not _sets_remote() or not USER_PRESETS_PATH.exists():
             return False
         with _PRESETS_LOCK:
-            data = _packed_bytes(_unpack_presets(json.loads(USER_PRESETS_PATH.read_text(encoding="utf-8"))))
+            local = _unpack_presets(json.loads(USER_PRESETS_PATH.read_text(encoding="utf-8")))
+            data = _packed_bytes(local)
+            _guard_drive_presets(*_sets_remote(), local)
             try:
                 _away_rclone("copyto", "DRIVE:user_presets.json", "DRIVE:user_presets.prev.json")   # 직전 것 보관
             except RuntimeError:
