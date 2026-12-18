@@ -3487,6 +3487,146 @@ async def spectrum_install(request: web.Request) -> web.Response:
     return web.json_response({"ok": True, "msg": _SPECTRUM_JOB["msg"], "needs_restart": "SpectrumKSampler" not in nodes.NODE_CLASS_MAPPINGS})
 
 
+# ----------------------------------------------- Anima 모델(체크포인트) 받기 ----
+_HF_ANIMA_DM = "https://huggingface.co/circlestone-labs/Anima/resolve/main/split_files/diffusion_models/"
+_HF_NAI = "https://huggingface.co/baqu2213/PoemForSmallFThings/resolve/main/"
+_CIV_DL = "https://civitai.com/api/download/models/"
+MODEL_CATALOG = [
+    {"id": "aesthetic-v1.1", "label": "Anima Aesthetic v1.1 (추천)", "name": "anima-aesthetic-v1.1.safetensors", "gb": 4.2, "url": _HF_ANIMA_DM + "anima-aesthetic-v1.1.safetensors"},
+    {"id": "base-v1.0", "label": "Anima Base v1.0 (정식 Base)", "name": "anima-base-v1.0.safetensors", "gb": 4.2, "url": _HF_ANIMA_DM + "anima-base-v1.0.safetensors"},
+    {"id": "turbo-v1.2b", "label": "Anima Turbo v1.2b (고속, 최신 Turbo)", "name": "anima-turbo-v1.2b.safetensors", "gb": 4.2, "url": _HF_ANIMA_DM + "anima-turbo-v1.2b.safetensors"},
+    {"id": "nai-2d-v03", "label": "naiANIMA 2D v03", "name": "naiANIMA2d_v03.safetensors", "gb": 4.2, "url": _HF_NAI + "naiANIMA2d_v03.safetensors"},
+    {"id": "nai-turbo-v1.2", "label": "naiANIMA Turbo v1.2 (INT8, 9 steps)", "name": "naiANIMA-Turbo-v1.2-s04453-SR-INT8-ConvRot-LDLQ280.safetensors", "gb": 2.4, "url": _HF_NAI + "naiANIMA-Turbo-v1.2-s04453-SR-INT8-ConvRot-LDLQ280.safetensors"},
+    {"id": "kirazuri", "label": "Kirazuri Anima (Civitai)", "name": "anima-kirazuri.safetensors", "gb": 3.9, "url": _CIV_DL + "3112659", "civitai": True},
+    {"id": "nova-anime-am", "label": "Nova Anime AM (Civitai)", "name": "anima-nova-anime-am.safetensors", "gb": 3.9, "url": _CIV_DL + "3496582", "civitai": True},
+    {"id": "wai-anima", "label": "WAI Anima (Civitai)", "name": "anima-wai.safetensors", "gb": 3.9, "url": _CIV_DL + "2983680", "civitai": True},
+    {"id": "aesthetic-v1.0", "label": "이전: Aesthetic v1.0", "name": "anima-aesthetic-v1.0.safetensors", "gb": 4.2, "url": _HF_ANIMA_DM + "anima-aesthetic-v1.0.safetensors"},
+    {"id": "turbo-v1.2", "label": "이전: Turbo v1.2", "name": "anima-turbo-v1.2.safetensors", "gb": 4.2, "url": _HF_ANIMA_DM + "anima-turbo-v1.2.safetensors"},
+    {"id": "turbo-v1.1", "label": "이전: Turbo v1.1", "name": "anima-turbo-v1.1.safetensors", "gb": 4.2, "url": _HF_ANIMA_DM + "anima-turbo-v1.1.safetensors"},
+    {"id": "preview3-base", "label": "이전: Preview 3 Base", "name": "anima-preview3-base.safetensors", "gb": 4.2, "url": _HF_ANIMA_DM + "anima-preview3-base.safetensors"},
+    {"id": "preview2", "label": "이전: Preview 2", "name": "anima-preview2.safetensors", "gb": 4.2, "url": _HF_ANIMA_DM + "anima-preview2.safetensors"},
+    {"id": "preview", "label": "이전: Preview 1", "name": "anima-preview.safetensors", "gb": 4.2, "url": _HF_ANIMA_DM + "anima-preview.safetensors"},
+]
+_MODEL_EXTS = (".safetensors", ".ckpt", ".pt")
+_MODEL_JOB: dict = {"state": "idle", "file": "", "done": 0, "total": 0, "msg": ""}
+_MODEL_NAME_RE = re.compile(r"^[\w.\-+() ]{1,150}$")
+
+
+def _model_dm_dir() -> Path:
+    return _wan_dir("diffusion_models")
+
+
+def _model_present(name: str) -> bool:
+    return _wan_has("diffusion_models", name)
+
+
+def _model_worker(url: str, name: str, civ_key: str) -> None:
+    _MODEL_JOB.update(state="running", file=name or "", done=0, total=0, msg="")
+    part = None
+    try:
+        dl = url
+        if "civitai" in url and civ_key and "token=" not in dl:
+            dl += ("&" if "?" in dl else "?") + "token=" + civ_key   # 키는 주소에만 붙이고 헤더로는 안 보낸다 (CDN 리다이렉트 때문)
+        req = urllib.request.Request(dl, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            if "text/html" in resp.headers.get("Content-Type", "").lower():
+                raise ValueError("파일 대신 웹 페이지가 왔어요 (Civitai는 API 키가 필요하거나 키가 틀려요)")
+            if not name:
+                cd = resp.headers.get("Content-Disposition", "")
+                m = re.search(r'filename\*?=(?:UTF-8\'\')?"?([^";\r\n]+)"?', cd)
+                name = os.path.basename(m.group(1).strip().strip('"')) if m else os.path.basename(resp.geturl().split("?")[0])
+                name = name or "downloaded_anima.safetensors"
+                if not name.lower().endswith(_MODEL_EXTS):
+                    name += ".safetensors"
+            if not _MODEL_NAME_RE.fullmatch(name) or not name.lower().endswith(_MODEL_EXTS) or name.startswith("."):
+                raise ValueError("파일 이름이 올바르지 않아요: " + name[:60])
+            target = _model_dm_dir() / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if target.is_file() and target.stat().st_size > 0:
+                _MODEL_JOB.update(state="done", file=name, msg="이미 있는 모델입니다")
+                return
+            part = target.with_suffix(target.suffix + ".part")
+            _MODEL_JOB.update(file=name, total=int(resp.headers.get("Content-Length") or 0))
+            with open(part, "wb") as fh:
+                while True:
+                    chunk = resp.read(1 << 20)
+                    if not chunk:
+                        break
+                    fh.write(chunk)
+                    _MODEL_JOB["done"] += len(chunk)
+        if part.stat().st_size < (1 << 20):
+            raise ValueError("받은 파일이 너무 작아요 (잘못된 링크일 수 있어요)")
+        part.replace(target)
+        part = None
+        _MODEL_JOB.update(state="done", msg="받기 완료")
+    except Exception as exc:
+        _MODEL_JOB.update(state="error", msg=(f"{type(exc).__name__}: {exc}")[:300])
+    finally:
+        if part is not None:
+            try:
+                part.unlink()
+            except OSError:
+                pass
+
+
+@routes.get("/mobile_api/model/catalog")
+async def model_catalog(request: web.Request) -> web.Response:
+    items = [{"id": m["id"], "label": m["label"], "name": m["name"], "gb": m["gb"], "civitai": bool(m.get("civitai")),
+              "have": _model_present(m["name"])} for m in MODEL_CATALOG]
+    return web.json_response({"items": items, "has_key": bool(_civitai_key()), "job": _MODEL_JOB})
+
+
+@routes.post("/mobile_api/model/download")
+async def model_download(request: web.Request) -> web.Response:
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    if _MODEL_JOB.get("state") == "running":
+        return web.json_response({"error": "다른 모델을 받는 중입니다."}, status=409)
+    mid = str(body.get("id") or "")
+    key = ""
+    if mid:
+        ent = next((m for m in MODEL_CATALOG if m["id"] == mid), None)
+        if not ent:
+            return web.json_response({"error": "목록에 없는 모델입니다."}, status=400)
+        url, name = ent["url"], ent["name"]
+        if ent.get("civitai"):
+            key = _civitai_key()
+            if not key:
+                return web.json_response({"error": "Civitai 모델은 API 키가 필요해요. LoRA 화면의 'Civitai에서 찾아서 받기' 칸에 키를 먼저 저장해 주세요."}, status=400)
+    else:
+        url = str(body.get("url") or "").strip()
+        name = os.path.basename(str(body.get("name") or "").replace("\\", "/")).strip()
+        if not re.match(r"^https?://", url):
+            return web.json_response({"error": "http(s) 링크를 넣어 주세요."}, status=400)
+        if "drive.google.com" in url:
+            return web.json_response({"error": "구글 드라이브 링크는 아직 지원하지 않아요. HuggingFace·Civitai·직링크를 써 주세요."}, status=400)
+        if "huggingface.co" in url and "/blob/" in url:
+            url = url.replace("/blob/", "/resolve/")
+        if "civitai" in url:
+            m_ver = re.search(r"modelVersionId=(\d+)", url)
+            if m_ver:
+                url = _CIV_DL + m_ver.group(1)
+            elif "/api/download/models/" not in url:
+                return web.json_response({"error": "Civitai는 ?modelVersionId=… 가 붙은 링크를 넣어 주세요."}, status=400)
+            key = _civitai_key()
+            if not key:
+                return web.json_response({"error": "Civitai 모델은 API 키가 필요해요. LoRA 화면의 'Civitai에서 찾아서 받기' 칸에 키를 먼저 저장해 주세요."}, status=400)
+        if name and (not _MODEL_NAME_RE.fullmatch(name) or not name.lower().endswith(_MODEL_EXTS)):
+            return web.json_response({"error": "저장할 파일 이름은 .safetensors로 끝나야 해요."}, status=400)
+    if name and _model_present(name):
+        return web.json_response({"error": "이미 받은 모델입니다."}, status=409)
+    _MODEL_JOB.update(state="running", file=name, done=0, total=0, msg="")
+    threading.Thread(target=_model_worker, args=(url, name, key), daemon=True).start()
+    return web.json_response({"status": "started"})
+
+
+@routes.get("/mobile_api/model/status")
+async def model_status(request: web.Request) -> web.Response:
+    return web.json_response({**_MODEL_JOB, "models": _safe_list("diffusion_models") or _safe_list("unet")})
+
+
 # ---------------- Wan 2.2 (TI2V 5B) AI 영상 움짤: 모델 선택 설치 ----------------
 _WAN_HF22 = "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files"
 _WAN_HF21 = "https://huggingface.co/Comfy-Org/Wan_2.1_ComfyUI_repackaged/resolve/main/split_files"
