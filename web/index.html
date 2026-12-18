@@ -663,6 +663,7 @@
   .ar-card small { color: var(--muted); white-space: nowrap; }
   .ar-card img, #arShots img { display: block; width: 100%; background: #000; }
   .ar-card img { aspect-ratio: 640 / 438; object-fit: contain; }
+  @media (min-width: 900px) { #arGrid.ar-list { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; } .ar-card img { max-height: none; } }
   #arShots img { height: auto; min-height: 120px; }
   #imgViewer { position: fixed; inset: 0; z-index: 9999; background: rgba(0,0,0,0.94); display: none; touch-action: none; overflow: hidden; }
   #imgViewer.show { display: block; }
