@@ -710,6 +710,7 @@
         <div class="prompt-bar-head">
           <span>프롬프트 (블록 <strong id="activeBlockCount">0</strong>개 · UC <strong id="ucCount">0</strong>개)</span>
           <div style="display:flex;gap:5px">
+            <button class="mini-btn" id="btnPromptUndo" onclick="undoBlocks()">되돌리기</button>
             <button class="mini-btn" onclick="copyAssembledPrompt()">전체 복사</button>
             <button class="mini-btn" onclick="clearFreePositive()">지우기</button>
           </div>
@@ -1071,7 +1072,7 @@ monochrome, greyscale, sepia, comic, western comics, (anime screenshot:0.65), cg
         <div class="row-3">
           <label class="field"><span>Steps</span><input type="number" id="inpSteps" value="28" min="1" max="100" /></label>
           <label class="field"><span>CFG</span><input type="number" id="inpCfg" value="5" step="0.5" min="1" max="20" /></label>
-          <label class="field"><span>Seed (-1 랜덤)</span><input type="number" id="inpSeed" value="-1" /></label>
+          <label class="field"><span>Seed (-1 랜덤)</span><input type="number" id="inpSeed" value="-1" onchange="this.value = seedInputValue()" /></label>
         </div>
         <div class="row-2">
           <label class="field"><span>Sampler</span><select id="selSampler"></select></label>
@@ -1791,11 +1792,22 @@ function pushUndo() {
     np: document.getElementById("negativePrompt")?.value || "",
     map: state.inlineMap,
   });
+  if (state.historyStack[state.historyStack.length - 1] === snap) return;   // 바뀐 게 없으면 한 단계로 치지 않음
   state.historyStack.push(snap);
   if (state.historyStack.length > 25) state.historyStack.shift();
 }
 
+// 프롬프트 칸에 직접 쓴 것도 되돌릴 수 있게: 잠깐 쉬었다 다시 쓰기 시작할 때마다 고치기 전 내용을 남긴다
+let lastTypeAt = 0;
+document.addEventListener("beforeinput", (e) => {
+  if (!e.target || !["freePositive", "negativePrompt"].includes(e.target.id)) return;
+  const now = Date.now();
+  if (now - lastTypeAt > 1500 || /^(insertFromPaste|insertFromDrop|deleteByCut)$/.test(e.inputType || "")) pushUndo();
+  lastTypeAt = now;
+});
+
 function undoBlocks() {
+  lastTypeAt = 0;
   if (!state.historyStack.length) { toast("되돌릴 기록이 없습니다."); return; }
   let snap = JSON.parse(state.historyStack.pop());
   if (!Array.isArray(snap)) {
@@ -1925,12 +1937,14 @@ const DEFAULT_NEGATIVE = document.getElementById("negativePrompt").defaultValue;
 function resetNegative() {
   const el = document.getElementById("negativePrompt");
   if (el.value.trim() && el.value !== DEFAULT_NEGATIVE && !confirm("부정 프롬프트를 기본값으로 바꿀까요?")) return;
+  pushUndo();
   el.value = DEFAULT_NEGATIVE; saveDraftPrompts(); assemblePrompt();
 }
 function clearNegative() {
   const el = document.getElementById("negativePrompt");
   if (!el.value.trim()) return;
   if (!confirm("부정 프롬프트를 모두 지울까요?")) return;
+  pushUndo();
   el.value = ""; saveDraftPrompts(); assemblePrompt();
 }
 function clearFreePositive() {
@@ -2197,13 +2211,18 @@ function syncUnetQuick() {
 }
 const UNET_LS = "anima_mui_last_unet_v1";
 // ---- 마지막으로 쓴 모델·생성 파라미터를 유저 프리셋에 저장/복원 ----
+// 시드 칸을 비우면 0이 아니라 -1(랜덤)
+function seedInputValue() {
+  const t = (document.getElementById("inpSeed")?.value || "").trim();
+  return t === "" || !Number.isFinite(Number(t)) ? -1 : Number(t);
+}
 let lastGenTimer = null;
 function saveLastGen() {
   clearTimeout(lastGenTimer);
   lastGenTimer = setTimeout(() => {
     const v = id => document.getElementById(id)?.value;
     state.presets.last_gen = {
-      unet: v("selUnet"), steps: Number(v("inpSteps")), cfg: Number(v("inpCfg")), seed: Number(v("inpSeed")),
+      unet: v("selUnet"), steps: Number(v("inpSteps")), cfg: Number(v("inpCfg")), seed: seedInputValue(),
       width: Number(v("inpWidth")), height: Number(v("inpHeight")), sampler: v("selSampler"), scheduler: v("selScheduler"),
     };
     try { localStorage.setItem(UNET_LS, v("selUnet")); } catch (_) {}
@@ -3746,6 +3765,7 @@ function arPick() {
 function raInsert(text) {
   const fp = document.getElementById("freePositive");
   const old = raState.inserted;
+  pushUndo();
   if (old && fp.value.includes(old)) fp.value = fp.value.replace(old, () => text);
   else {
     const v = fp.value.trimEnd();
@@ -3824,6 +3844,7 @@ async function loadSitRules() {
 function saveSitRules() { try { localStorage.setItem(SIT_LS, document.getElementById("sitRules").value); } catch (_) {} }
 async function resetSitRules() { localStorage.removeItem(SIT_LS); document.getElementById("sitRules").value = await sitDefaultRules(); }
 function setPromptText(text) {
+  pushUndo();
   document.getElementById("freePositive").value = text;
   assemblePrompt(); saveDraftPrompts(); autoGrowPrompt();
 }
@@ -4024,7 +4045,7 @@ async function queueMany(count, makeItem, label) {
 
 async function generateImage() {
   const count = batchCountValue();
-  const rawSeed = Number(document.getElementById("inpSeed").value);
+  const rawSeed = seedInputValue();
   const hasFixedSeed = Number.isFinite(rawSeed) && rawSeed >= 0;
   switchTab("result");
   state.cancelBatch = false;
@@ -4470,6 +4491,7 @@ function metaToPromptBox() {
   const m = state.lastMeta;
   if (!m || !m.pos) { toast("가져올 프롬프트가 없습니다"); return; }
   if (!confirm("지금 프롬프트 칸의 내용을 이 사진의 프롬프트로 바꿀까요?")) return;
+  pushUndo();
   document.getElementById("freePositive").value = m.pos;
   if (m.neg) document.getElementById("negativePrompt").value = m.neg;
   afterInlineChange(); assemblePrompt();
@@ -6282,6 +6304,7 @@ function copyWcOut(id) {
 function sendWcToBlocks() {
   const tpl = document.getElementById("wcTemplateOut").value.trim();
   if (!tpl) { toast("와일드카드 프롬프트가 비어 있습니다."); return; }
+  pushUndo();
   document.getElementById("freePositive").value = tpl;
   assemblePrompt();
   saveDraftPrompts();
